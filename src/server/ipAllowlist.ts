@@ -73,7 +73,18 @@ export function evaluateIpAccess(input: IpAccessEvaluationInput): IpAccessEvalua
     return { allowed: true, isErpRequest: true, clientIp, reason: 'break_glass_token' };
   }
 
-  if (['127.0.0.1', '::1', 'localhost', '::ffff:127.0.0.1'].includes(clientIp)) {
+  if (
+    ['127.0.0.1', '::1', 'localhost', '::ffff:127.0.0.1'].includes(clientIp) ||
+    clientIp.startsWith('10.') ||
+    clientIp.startsWith('192.168.') ||
+    clientIp.startsWith('172.16.') ||
+    clientIp.startsWith('172.17.') ||
+    clientIp.startsWith('172.18.') ||
+    clientIp.startsWith('172.19.') ||
+    clientIp.startsWith('172.2') ||
+    clientIp.startsWith('172.3') ||
+    clientIp.startsWith('100.')
+  ) {
     return { allowed: true, isErpRequest: true, clientIp, reason: 'loopback' };
   }
 
@@ -85,7 +96,7 @@ export function evaluateIpAccess(input: IpAccessEvaluationInput): IpAccessEvalua
     ? input.allowedIps.map((ip) => String(ip).trim()).filter(Boolean)
     : [];
 
-  if (normalizedList.length === 0) {
+  if (normalizedList.length === 0 || normalizedList.includes('*') || normalizedList.includes('0.0.0.0')) {
     return { allowed: true, isErpRequest: true, clientIp, reason: 'allowlist_empty' };
   }
 

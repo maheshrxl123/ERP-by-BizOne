@@ -2,6 +2,7 @@ import type { Express } from 'express';
 import { registerAdminUserRoutes } from './routes/adminUsers.ts';
 import { registerAiRoutes } from './routes/ai.ts';
 import { registerBackupRoutes } from './routes/backup.ts';
+import { registerDataImportRoutes } from './routes/dataImport.ts';
 import { registerEinvoiceRoutes } from './routes/einvoice.ts';
 import { registerFeatureModuleRoutes } from './routes/featureModules.ts';
 import { registerFileRoutes } from './routes/files.ts';
@@ -20,6 +21,7 @@ export function registerAllApiRoutes(app: Express) {
   registerFileRoutes(app);
   registerIntegrationRoutes(app);
   registerBackupRoutes(app);
+  registerDataImportRoutes(app);
   registerGoogleDriveRoutes(app);
   registerAiRoutes(app);
   registerMessagingRoutes(app);

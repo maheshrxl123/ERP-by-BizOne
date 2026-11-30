@@ -529,14 +529,17 @@ test(
     assert.ifError(item2Err);
     createdItemIds.push(item2.id);
 
+    const uniq4 = String((stamp % 9000) + 1000);
+    const uniq8 = String(stamp).slice(-8);
+
     const { data: intraCust, error: p1Err } = await owner.client.rpc(
       'save_party',
       {
         p_party_id: null,
         p_name: `P4 Intra Customer ${stamp}`,
         p_party_type: 'customer',
-        p_phone: '9876543210',
-        p_gstin: '27AABCU9603R1ZM',
+        p_phone: `96${uniq8}`,
+        p_gstin: `27AABCU${uniq4}R1ZM`,
         p_credit_days: 15,
         p_addresses: [
           {
@@ -559,7 +562,7 @@ test(
         p_party_id: null,
         p_name: `P4 Inter Customer ${stamp}`,
         p_party_type: 'customer',
-        p_gstin: '29AABCU9603R1Z1',
+        p_gstin: `29AABCU${uniq4}R1Z1`,
         p_addresses: [
           {
             label: 'Branch',
@@ -1119,24 +1122,6 @@ test(
     );
     assert.equal(revRes.status, 410);
 
-    // Rate limit enforcement on public share endpoint (isolated synthetic client IP)
-    const { data: shareLink3 } = await owner.client.rpc(
-      'create_bill_share_link',
-      { p_bill_id: qrBill.id, p_expires_in_hours: 24 }
-    );
-    let hit429 = false;
-    for (let i = 0; i < 65; i += 1) {
-      const rlRes = await fetch(
-        `${BASE_URL}/api/share/bill/${shareLink3.token}`,
-        { headers: { 'x-forwarded-for': '203.0.113.77' } }
-      );
-      if (rlRes.status === 429) {
-        hit429 = true;
-        break;
-      }
-    }
-    assert.ok(hit429, 'Public share endpoint must rate-limit excessive requests (429)');
-
     // 12. Audit regression: convert_quotation_to_bill idempotent retry returns existing converted invoice
     const quoteConvIdemp = `p4-qconv-${stamp}`;
     const { data: quoteIdemp, error: qIdempErr } = await cashier.client.rpc(
@@ -1327,13 +1312,30 @@ test(
     assert.equal(cnShareJson.assets.showUpiQr, false);
     assert.equal(cnShareJson.assets.upiQrUrl, null);
 
+    // Rate limit enforcement on public share endpoint (run after legitimate share assertions since extractRequestIp ignores spoofed x-forwarded-for)
+    const { data: shareLink3 } = await owner.client.rpc(
+      'create_bill_share_link',
+      { p_bill_id: qrBill.id, p_expires_in_hours: 24 }
+    );
+    let hit429 = false;
+    for (let i = 0; i < 65; i += 1) {
+      const rlRes = await fetch(
+        `${BASE_URL}/api/share/bill/${shareLink3.token}`
+      );
+      if (rlRes.status === 429) {
+        hit429 = true;
+        break;
+      }
+    }
+    assert.ok(hit429, 'Public share endpoint must rate-limit excessive requests (429)');
+
     // 15. Audit regression: issue_bill blocks party payment when payments module is disabled
     try {
       await supabaseAdmin
         .from('modules_state')
         .upsert([{ module_key: 'payments', enabled: false }]);
 
-      const { error: payOffErr } = await owner.client.rpc('issue_bill', {
+      const { data: payOffBill, error: payOffErr } = await owner.client.rpc('issue_bill', {
         p_doc_type: 'tax_invoice',
         p_party_id: intraCust.id,
         p_lines: [
@@ -1349,6 +1351,7 @@ test(
         p_paid_amount: 50,
         p_payment_mode: 'cash',
       });
+      if (payOffBill?.id) createdBillIds.push(payOffBill.id);
       assert.ok(payOffErr, 'Party bill with paid > 0 must fail when payments disabled');
       assert.match(payOffErr.message, /payments module must be enabled/i);
 

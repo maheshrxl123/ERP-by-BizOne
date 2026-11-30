@@ -77,5 +77,15 @@ if (erpHtml.includes('registerSW.js') || erpHtml.includes('manifest.webmanifest'
   process.exit(1);
 }
 
+for (const aistudioPath of [
+  path.join(distDir, 'assets', 'aistudio'),
+  path.join(distDir, 'ERP', 'assets', 'aistudio'),
+]) {
+  if (fs.existsSync(aistudioPath)) {
+    console.error(`[check-bundle] FAILURE: Built bundle must not contain internal prompt assets at "${aistudioPath}".`);
+    process.exit(1);
+  }
+}
+
 console.log(`[check-bundle] SUCCESS: Storefront bundle clean (${scanned.size} asset(s) scanned) & ERP bundle isolated at /ERP/.`);
 process.exit(0);

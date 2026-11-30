@@ -146,7 +146,7 @@ test('Step 1 Hardening: SET-01 storefront files/catalogue gating & SET-02 store-
   const ovIdx = storeAdminSrc.indexOf("app.get('/api/store-admin/overview'");
   assert.ok(ovIdx !== -1);
   assert.match(
-    storeAdminSrc.slice(ovIdx, ovIdx + 1800),
+    storeAdminSrc.slice(ovIdx, ovIdx + 2400),
     /isModuleEnabledServer\('online_payments'\)/
   );
 });

@@ -317,7 +317,7 @@ DECLARE
   v_site_name text := NULL;
   v_grand numeric(15,2);
   v_paid numeric(15,2);
-  v_mode text := NULLIF(lower(trim(COALESCE(p_payment_mode, ''))), '');
+  v_mode text := COALESCE(NULLIF(lower(trim(COALESCE(p_payment_mode, ''))), ''), 'cash');
   v_pay_ref text := NULLIF(trim(COALESCE(p_payment_reference, '')), '');
 BEGIN
   PERFORM public.require_module('billing');

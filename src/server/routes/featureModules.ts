@@ -194,9 +194,16 @@ export function registerFeatureModuleRoutes(app: Express): void {
           return;
         }
 
-        const amountDue = Number(req.body?.amount ?? bill.balance_due ?? 0);
+        const billBalanceDue = Number(bill.balance_due ?? 0);
+        const amountDue = Number(req.body?.amount ?? billBalanceDue);
         if (!Number.isFinite(amountDue) || amountDue <= 0) {
-          res.status(400).json({ error: 'Bill has zero balance due.' });
+          res.status(400).json({ error: 'Payment amount must be greater than zero.' });
+          return;
+        }
+        if (amountDue > billBalanceDue + 0.01) {
+          res.status(400).json({
+            error: `Payment link amount (${amountDue.toFixed(2)}) cannot exceed remaining bill balance due (${billBalanceDue.toFixed(2)}).`,
+          });
           return;
         }
 
@@ -287,8 +294,21 @@ export function registerFeatureModuleRoutes(app: Express): void {
           (typeof pub.from_email === 'string' && pub.from_email.trim()) ||
           biz?.email ||
           req.staffUser!.email;
-        const unreadCount = Math.max(0, Number(req.body?.unreadCount || 0));
-        const warningCount = Math.max(0, Number(req.body?.warningCount || 0));
+        const rawUnread = Number(req.body?.unreadCount ?? 0);
+        const rawWarning = Number(req.body?.warningCount ?? 0);
+        if (
+          !Number.isFinite(rawUnread) ||
+          rawUnread < 0 ||
+          rawUnread > 100000 ||
+          !Number.isFinite(rawWarning) ||
+          rawWarning < 0 ||
+          rawWarning > 100000
+        ) {
+          res.status(400).json({ error: 'Digest alert counts must be valid non-negative integers.' });
+          return;
+        }
+        const unreadCount = Math.round(rawUnread);
+        const warningCount = Math.round(rawWarning);
         const body = `DecorBiz Daily Alert Digest for ${biz?.name || 'Business'}: ${unreadCount} unread alert(s), ${warningCount} action-required warning(s).`;
 
         const mailResult = await sendSmtpOrWebhookEmail(supabaseAdmin, {

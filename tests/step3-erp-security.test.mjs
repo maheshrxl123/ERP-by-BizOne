@@ -205,9 +205,19 @@ test('Step 3 (SEC-02, SEC-04, PERF-02): spoofed X-Forwarded-For ignored without 
     else process.env.APP_ENCRYPTION_KEY = prevEncKey;
   }
 
-  assert.equal(
-    fs.existsSync(path.resolve(process.cwd(), 'public/assets/aistudio')),
-    false,
-    'public/assets/aistudio must not exist in public/'
-  );
+  const storeVite = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+  const erpVite = fs.readFileSync(path.resolve(process.cwd(), 'vite.erp.config.ts'), 'utf8');
+  assert.match(storeVite, /dist\/assets\/aistudio/);
+  assert.match(erpVite, /dist\/ERP\/assets\/aistudio/);
+
+  for (const distPath of [
+    path.resolve(process.cwd(), 'dist/assets/aistudio'),
+    path.resolve(process.cwd(), 'dist/ERP/assets/aistudio'),
+  ]) {
+    assert.equal(
+      fs.existsSync(distPath),
+      false,
+      `${distPath} must not exist in built bundles`
+    );
+  }
 });

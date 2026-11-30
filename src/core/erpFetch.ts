@@ -116,6 +116,25 @@ export function getErpAuthHeaders(
   return headers;
 }
 
+let sessionRefresher: (() => Promise<string | null>) | null = null;
+let pendingRefreshPromise: Promise<string | null> | null = null;
+
+export function registerSessionRefresher(
+  refresher: (() => Promise<string | null>) | null
+): void {
+  sessionRefresher = refresher;
+}
+
+async function refreshSessionTokenOnce(): Promise<string | null> {
+  if (!sessionRefresher) return null;
+  if (!pendingRefreshPromise) {
+    pendingRefreshPromise = sessionRefresher().finally(() => {
+      pendingRefreshPromise = null;
+    });
+  }
+  return pendingRefreshPromise;
+}
+
 export async function erpFetch(
   input: string,
   accessToken?: string | null,
@@ -123,7 +142,19 @@ export async function erpFetch(
 ): Promise<Response> {
   const url = toErpApiUrl(input);
   const headers = getErpAuthHeaders(accessToken, init.headers);
-  const response = await fetch(url, { ...init, headers });
+  let response = await fetch(url, { ...init, headers });
+
+  if (response.status === 401 && sessionRefresher && !init.signal?.aborted) {
+    try {
+      const freshToken = await refreshSessionTokenOnce();
+      if (freshToken && freshToken !== accessToken) {
+        const retryHeaders = getErpAuthHeaders(freshToken, init.headers);
+        response = await fetch(url, { ...init, headers: retryHeaders });
+      }
+    } catch {
+      // Return original 401 response if refresh fails
+    }
+  }
 
   if (response.status === 403) {
     try {

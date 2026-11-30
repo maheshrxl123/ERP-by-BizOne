@@ -139,7 +139,19 @@ async function applyMigrationsIfToken() {
       (
         pg_get_functiondef('public.reset_workspace_data(text)'::regprocedure) ILIKE '%WHERE true%'
         AND pg_get_functiondef('public.restore_workspace_backup(jsonb,text,text,text)'::regprocedure) ILIKE '%WHERE true%'
-      ) AS has_p26_reset;
+      ) AS has_p26_reset,
+      (
+        NOT has_function_privilege('anon', 'public.store_transition_order_stock(uuid,text)'::regprocedure, 'EXECUTE')
+        AND NOT has_function_privilege('authenticated', 'public.store_transition_order_stock(uuid,text)'::regprocedure, 'EXECUTE')
+        AND NOT has_function_privilege('anon', 'public.issue_bill(uuid,text,uuid,date,date,date,text,numeric,boolean,text,text,jsonb,numeric,text,text,text,uuid)'::regprocedure, 'EXECUTE')
+      ) AS has_p30_sec,
+      (
+        pg_get_functiondef('public.issue_bill(uuid,text,uuid,date,date,date,text,numeric,boolean,text,text,jsonb,numeric,text,text,text,uuid)'::regprocedure) ILIKE '%payments module must be enabled%'
+      ) AS has_p31_issue_bill,
+      (
+        pg_get_functiondef('public.restore_workspace_backup(jsonb,text,text,text)'::regprocedure) ILIKE '%is_published_online%'
+        AND pg_get_functiondef('public.export_workspace_backup(text,boolean,text,text)'::regprocedure) ILIKE '%item_specs_tiles_slabs%'
+      ) AS has_p32_backup_preserve;
   `);
 
   const state = stateRows?.[0] || {};
@@ -177,6 +189,9 @@ async function applyMigrationsIfToken() {
     '0024_decorbiz_step2_modules_and_security.sql': Boolean(state.has_p24_step2_mods),
     '0025_decorbiz_fix_views_and_grants.sql': Boolean(state.has_p25_views),
     '0026_decorbiz_fix_reset_and_restore.sql': Boolean(state.has_p26_reset),
+    '0030_phase6_security_hardening.sql': Boolean(state.has_p30_sec),
+    '0031_phase6_issue_bill_module_guards.sql': Boolean(state.has_p31_issue_bill),
+    '0032_fix_backup_preserve_storefront_and_specs.sql': Boolean(state.has_p32_backup_preserve),
   };
 
   const forceSync = process.argv.includes('--force-sync');
@@ -200,6 +215,9 @@ async function applyMigrationsIfToken() {
     '0027_seed_all_product_lines.sql',
     '0028_remove_demo_data.sql',
     '0029_phase1_6_fixes.sql',
+    '0030_phase6_security_hardening.sql',
+    '0031_phase6_issue_bill_module_guards.sql',
+    '0032_fix_backup_preserve_storefront_and_specs.sql',
   ]);
 
   for (const file of migrationFiles) {
@@ -289,7 +307,7 @@ async function verifyConnectivity() {
   await applyMigrationsIfToken();
   await verifyConnectivity();
   console.log(
-    '[setup] All DecorBiz migrations (0001..0028) & private storage bucket are verified and live.'
+    '[setup] All DecorBiz migrations (0001..0030) & private storage bucket are verified and live.'
   );
 })().catch((err) => {
   console.error('[setup] Error:', err.message);

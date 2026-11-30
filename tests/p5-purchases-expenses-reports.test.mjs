@@ -335,11 +335,13 @@ test(
     assert.ifError(itemErr);
     createdItemIds.push(item.id);
 
+    const uniq4 = String((stamp % 9000) + 1000);
+
     const { data: supplier, error: supErr } = await owner.client.rpc('save_party', {
       p_party_id: null,
       p_name: `P5 Supplier ${stamp}`,
       p_party_type: 'supplier',
-      p_gstin: '27AABCU9603R1ZM',
+      p_gstin: `27AABCD${uniq4}R1ZM`,
       p_credit_days: 30,
       p_addresses: [
         {
@@ -359,7 +361,7 @@ test(
       p_party_id: null,
       p_name: `P5 Customer ${stamp}`,
       p_party_type: 'customer',
-      p_gstin: '27AABCU9603R1ZN',
+      p_gstin: `27AABCD${uniq4}R1ZN`,
       p_addresses: [
         {
           label: 'Shop',
@@ -609,8 +611,9 @@ test(
     const { data: expCats } = await owner.client
       .from('expense_categories')
       .select('id, code');
-    const rentCat = expCats.find((c) => c.code === 'RENT');
-    const teaCat = expCats.find((c) => c.code === 'TEA_SNACKS') || expCats[0];
+    const rentCat = expCats.find((c) => c.code?.toLowerCase() === 'rent');
+    const teaCat =
+      expCats.find((c) => ['tea_snacks', 'hospitality'].includes(c.code?.toLowerCase())) || expCats[0];
     assert.ok(rentCat && teaCat);
 
     const { data: ownerExp, error: oeErr } = await owner.client.rpc('save_expense', {

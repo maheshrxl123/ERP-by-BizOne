@@ -487,7 +487,7 @@ test(
       }
     );
     assert.ok(negBlockedErr, 'Negative stock reduction must be blocked when disallowed');
-    assert.match(negBlockedErr.message, /Insufficient stock/i);
+    assert.match(negBlockedErr.message, /Insufficient (?:unreserved )?stock/i);
 
     // Storekeeper edits item (without purchase_price access!) and turns on allow_negative_stock
     const { data: currentItemForStorekeeper } = await storekeeper.client

@@ -348,6 +348,28 @@ export function registerFileRoutes(app: Express): void {
             });
             return;
           }
+        } else if (fileRow.purpose === 'store_banner') {
+          const storeEnabled = await isModuleEnabledServer('online_store');
+          if (!storeEnabled || !['owner', 'manager', 'storekeeper', 'cashier'].includes(role)) {
+            res.status(403).json({
+              error: 'You do not have permission to access storefront banners.',
+            });
+            return;
+          }
+        } else if (fileRow.purpose === 'avatar') {
+          if (role !== 'owner' && fileRow.uploaded_by !== req.staffUser!.id) {
+            res.status(403).json({
+              error: 'You can only access your own avatar image.',
+            });
+            return;
+          }
+        } else if (fileRow.purpose === 'business_logo' || fileRow.purpose === 'upi_qr') {
+          if (!['owner', 'manager', 'cashier', 'accountant', 'storekeeper', 'viewer'].includes(role)) {
+            res.status(403).json({
+              error: 'Active staff permission required for business media.',
+            });
+            return;
+          }
         } else if (fileRow.purpose === 'attachment') {
           const isLinkedPurchase = (fileLinks ?? []).some(
             (l) => l.entity_type === 'purchase_bill'
@@ -381,6 +403,11 @@ export function registerFileRoutes(app: Express): void {
             });
             return;
           }
+        } else if (role !== 'owner' && fileRow.uploaded_by !== req.staffUser!.id) {
+          res.status(403).json({
+            error: 'You do not have permission to access this file.',
+          });
+          return;
         }
 
         const { data: signed, error: signErr } = await supabaseAdmin.storage

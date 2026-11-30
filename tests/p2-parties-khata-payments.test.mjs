@@ -177,14 +177,19 @@ test(
     const storekeeper = await createTempUser('storekeeper', 'storekeeper');
     const viewer = await createTempUser('viewer', 'viewer');
 
+    const uniq4 = String((stamp % 9000) + 1000);
+    const uniq8 = String(stamp).slice(-8);
+    const custPhone = `98${uniq8}`;
+    const supPhone = `97${uniq8}`;
+
     // 1. Opening Balance + Adjustment + Optimistic Version Lock + Multi-Address
     const { data: cust, error: custErr } = await owner.client.rpc('save_party', {
       p_party_id: null,
       p_name: `Ramesh Kirana Customer ${stamp}`,
       p_party_type: 'customer',
-      p_phone: '9876543210',
+      p_phone: custPhone,
       p_email: 'ramesh@example.com',
-      p_gstin: '27AAPFU0939F1ZV',
+      p_gstin: `27AAPFU${uniq4}F1ZV`,
       p_opening_balance: 1500,
       p_opening_balance_type: 'to_receive',
       p_opening_balance_date: '2026-04-01',
@@ -232,7 +237,7 @@ test(
         p_party_id: cust.id,
         p_name: cust.name,
         p_party_type: 'customer',
-        p_phone: '9876543210',
+        p_phone: custPhone,
         p_opening_balance: 2000,
         p_opening_balance_type: 'to_receive',
         p_opening_balance_date: '2026-04-01',
@@ -285,7 +290,7 @@ test(
       p_party_id: null,
       p_name: `Mahalaxmi Wholesale Supplier ${stamp}`,
       p_party_type: 'supplier',
-      p_phone: '9822011223',
+      p_phone: supPhone,
       p_opening_balance: 2500,
       p_opening_balance_type: 'to_give',
       p_opening_balance_date: '2026-04-02',

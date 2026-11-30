@@ -526,6 +526,7 @@ test('Phase P7 security & backup hygiene: client source never touches secrets, b
       ...process.env,
       VITE_SUPABASE_URL: 'https://demo-project-ref.supabase.co',
       VITE_SUPABASE_ANON_KEY: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.demo_anon_key_value',
+      SUPABASE_SERVICE_ROLE_KEY: 'disabled',
       APP_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
     },
   });

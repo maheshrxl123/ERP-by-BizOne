@@ -194,8 +194,8 @@ const orderLineInputSchema = z.object({
   itemId: UUID_SCHEMA,
   variantId: UUID_SCHEMA.nullable().optional(),
   mode: z.enum(['boxes', 'sqft', 'base']).default('base'),
-  qty: z.number().positive(),
-  wastagePct: z.number().min(0).max(50).optional(),
+  qty: z.number().finite().positive().max(100000),
+  wastagePct: z.number().finite().min(0).max(50).optional(),
 });
 
 const checkoutSchema = z.object({
@@ -832,24 +832,35 @@ export function registerStorefrontRoutes(app: Express): void {
   }));
 
   app.patch('/api/store/auth/me', requireOnlineStoreEnabled, requireCustomerAuth, asyncHandler<CustomerAuthenticatedRequest>(async (req, res: Response) => {
-    const admin = req.supabaseAdmin!;
-    const fullName = typeof req.body?.full_name === 'string' ? req.body.full_name.trim() : req.customer!.full_name;
-    if (!fullName) {
-      res.status(400).json({ error: 'Full name cannot be empty.' });
+    const profilePatchSchema = z.object({
+      full_name: z.string().trim().min(2).max(120).optional(),
+      phone: z.string().trim().max(30).nullable().optional(),
+      default_address: z.string().trim().max(500).nullable().optional(),
+      default_pincode: z.string().trim().max(16).nullable().optional(),
+    });
+    const parsed = profilePatchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid profile update payload.' });
       return;
     }
+
+    const admin = req.supabaseAdmin!;
+    const fullName = parsed.data.full_name ?? req.customer!.full_name;
     const { data, error } = await admin
       .from('customers')
       .update({
         full_name: fullName,
-        phone: typeof req.body?.phone === 'string' ? req.body.phone.trim() || null : req.customer!.phone,
+        phone:
+          parsed.data.phone !== undefined
+            ? parsed.data.phone || null
+            : req.customer!.phone,
         default_address:
-          typeof req.body?.default_address === 'string'
-            ? req.body.default_address.trim() || null
+          parsed.data.default_address !== undefined
+            ? parsed.data.default_address || null
             : req.customer!.default_address,
         default_pincode:
-          typeof req.body?.default_pincode === 'string'
-            ? req.body.default_pincode.trim() || null
+          parsed.data.default_pincode !== undefined
+            ? parsed.data.default_pincode || null
             : req.customer!.default_pincode,
       })
       .eq('id', req.customer!.id)

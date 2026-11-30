@@ -230,6 +230,10 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     return;
   }
   const reqPath = req.path || '';
+  if (reqPath.toLowerCase().startsWith('/assets/aistudio') || reqPath.toLowerCase().startsWith('/erp/assets/aistudio')) {
+    res.status(404).end();
+    return;
+  }
   if (reqPath !== '/ERP' && !reqPath.startsWith('/ERP/') && /^\/erp(?:\/(.*))?$/i.test(reqPath)) {
     const match = reqPath.match(/^\/erp(\/.*)?$/i);
     const suffix = match?.[1] ?? '';

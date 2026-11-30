@@ -47,13 +47,22 @@ export function registerEinvoiceRoutes(app: Express): void {
         const gspReady = Boolean(slot?.enabled && slot?.has_secret);
         const vehicleNo =
           typeof req.body?.vehicleNo === 'string'
-            ? req.body.vehicleNo.trim().toUpperCase()
+            ? req.body.vehicleNo.trim().toUpperCase().slice(0, 24) || null
             : null;
         const transporter =
           typeof req.body?.transporterName === 'string'
-            ? req.body.transporterName.trim()
+            ? req.body.transporterName.trim().slice(0, 120) || null
             : null;
-        const distanceKm = req.body?.distanceKm ? Number(req.body.distanceKm) : null;
+        const rawDist = req.body?.distanceKm;
+        let distanceKm: number | null = null;
+        if (rawDist !== undefined && rawDist !== null && rawDist !== '') {
+          const numDist = Number(rawDist);
+          if (!Number.isFinite(numDist) || numDist < 0 || numDist > 100000) {
+            res.status(400).json({ error: 'Distance must be a valid non-negative number up to 100,000 km.' });
+            return;
+          }
+          distanceKm = Math.round(numDist);
+        }
 
         const irnHash = crypto
           .createHash('sha256')

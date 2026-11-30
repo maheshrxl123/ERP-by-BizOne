@@ -13,6 +13,7 @@ import {
   erpFetch,
   onIpBlocked,
   onTotpRequired,
+  registerSessionRefresher,
   setActiveStaffUserId,
   setTotpProof,
 } from '../core/erpFetch';
@@ -118,6 +119,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   >({});
   const signedUrlEntriesRef = useRef<Record<string, SignedUrlEntry>>({});
   const prefsHydratedForUserRef = useRef<string | null>(null);
+  const sessionRef = useRef<Session | null>(null);
+  const totpResolvedUserRef = useRef<string | null>(null);
 
   const [language, setLanguageState] = useState<Language>(() => {
     const saved = localStorage.getItem('decorbiz_lang');
@@ -209,25 +212,62 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const userEmail = session?.user?.email;
 
   useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
+
+  useEffect(() => {
     setActiveStaffUserId(userId ?? null);
   }, [userId]);
 
   useEffect(() => {
+    if (!isSupabaseConfigured) {
+      registerSessionRefresher(null);
+      return;
+    }
+    registerSessionRefresher(async () => {
+      try {
+        const { data: current } = await supabase.auth.getSession();
+        const curSession = current.session;
+        const expiresAtMs = (curSession?.expires_at ?? 0) * 1000;
+        if (curSession?.access_token && expiresAtMs - Date.now() > 30_000) {
+          return curSession.access_token;
+        }
+        const { data: refreshed, error } = await supabase.auth.refreshSession();
+        if (!error && refreshed.session?.access_token) {
+          sessionRef.current = refreshed.session;
+          setSession(refreshed.session);
+          return refreshed.session.access_token;
+        }
+      } catch {
+        // Ignore refresh failures and fall through
+      }
+      return null;
+    });
+    return () => {
+      registerSessionRefresher(null);
+    };
+  }, []);
+
+  useEffect(() => {
     return onTotpRequired(() => {
+      totpResolvedUserRef.current = null;
       setTotpCheckError(null);
       setTotpRequired(true);
       setTotpVerified(false);
+      setTotpChecking(false);
     });
   }, []);
 
   useEffect(() => {
     return onIpBlocked((message) => {
       setIpBlockedError(message);
+      setTotpChecking(false);
     });
   }, []);
 
   const refreshTotpStatus = useCallback(async () => {
-    if (!isSupabaseConfigured || !userId || !accessToken) {
+    if (!isSupabaseConfigured) {
+      totpResolvedUserRef.current = null;
       setTotpCheckError(null);
       setIpBlockedError(null);
       setTotpRequired(false);
@@ -235,16 +275,48 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setTotpChecking(false);
       return;
     }
-    setTotpChecking(true);
+
+    let activeSession = sessionRef.current;
+    if (!activeSession?.access_token) {
+      try {
+        const { data } = await supabase.auth.getSession();
+        if (data.session) {
+          activeSession = data.session;
+          sessionRef.current = data.session;
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    const activeUserId = activeSession?.user?.id ?? userId;
+    const activeToken = activeSession?.access_token ?? accessToken;
+
+    if (!activeUserId || !activeToken) {
+      totpResolvedUserRef.current = null;
+      setTotpCheckError(null);
+      setIpBlockedError(null);
+      setTotpRequired(false);
+      setTotpVerified(true);
+      setTotpChecking(false);
+      return;
+    }
+
+    const alreadyResolved = totpResolvedUserRef.current === activeUserId;
+    if (!alreadyResolved) {
+      setTotpChecking(true);
+    }
+
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
+    const timer = setTimeout(() => controller.abort(), 8000);
     try {
-      const res = await erpFetch('/api/erp/auth/totp-status', accessToken, {
+      const res = await erpFetch('/api/erp/auth/totp-status', activeToken, {
         signal: controller.signal,
       });
       if (res.ok) {
         const data = await res.json();
         const enabled = Boolean(data?.enabled);
+        totpResolvedUserRef.current = activeUserId;
         setTotpCheckError(null);
         setIpBlockedError(null);
         setTotpRequired(enabled);
@@ -254,21 +326,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           error?: string;
           clientIp?: string;
         };
-        if (res.status === 403 && (errBody.clientIp || String(errBody.error || '').toLowerCase().includes('not allowed in settings'))) {
+        if (
+          res.status === 403 &&
+          (errBody.clientIp ||
+            String(errBody.error || '').toLowerCase().includes('not allowed in settings'))
+        ) {
           setIpBlockedError(errBody.error || 'Access denied from this IP address.');
           setTotpCheckError(null);
-        } else {
+          setTotpRequired(true);
+          setTotpVerified(false);
+        } else if (res.status === 401) {
+          // Session truly expired/revoked even after refresh retry; fall back cleanly to Sign In
+          totpResolvedUserRef.current = null;
+          sessionRef.current = null;
+          setSession(null);
+          setTotpCheckError(null);
+          setTotpRequired(false);
+          setTotpVerified(true);
+        } else if (!alreadyResolved) {
           setTotpCheckError(
             errBody.error || 'Unable to verify two-factor authentication status. Please retry.'
           );
+          setTotpRequired(true);
+          setTotpVerified(false);
         }
+      }
+    } catch {
+      if (!alreadyResolved) {
+        setTotpCheckError('Unable to reach workspace authentication server. Please retry.');
         setTotpRequired(true);
         setTotpVerified(false);
       }
-    } catch {
-      setTotpCheckError('Unable to reach workspace authentication server. Please retry.');
-      setTotpRequired(true);
-      setTotpVerified(false);
     } finally {
       clearTimeout(timer);
       setTotpChecking(false);
@@ -276,8 +364,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [userId, accessToken]);
 
   useEffect(() => {
-    void refreshTotpStatus();
-  }, [refreshTotpStatus]);
+    if (!userId) {
+      totpResolvedUserRef.current = null;
+      setTotpChecking(false);
+      setTotpCheckError(null);
+      setIpBlockedError(null);
+      setTotpRequired(false);
+      setTotpVerified(true);
+      return;
+    }
+    if (totpResolvedUserRef.current !== userId) {
+      void refreshTotpStatus();
+    }
+    // Intentionally keyed on userId so background TOKEN_REFRESHED / tab focus
+    // never unmounts AppShell or triggers a blocking security re-check.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId]);
 
   const verifyTotpToken = useCallback(
     async (token: string) => {
@@ -296,6 +398,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (typeof data?.totpProof === 'string' && data.totpProof) {
         setTotpProof(userId, data.totpProof);
       }
+      totpResolvedUserRef.current = userId;
+      setTotpCheckError(null);
+      setTotpChecking(false);
       setTotpRequired(Boolean(data?.enabled ?? true));
       setTotpVerified(true);
     },
@@ -304,9 +409,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const markTotpEnrolled = useCallback(
     (totpProof?: string | null) => {
-      if (userId && totpProof) {
-        setTotpProof(userId, totpProof);
+      if (userId) {
+        if (totpProof) {
+          setTotpProof(userId, totpProof);
+        }
+        totpResolvedUserRef.current = userId;
       }
+      setTotpCheckError(null);
+      setTotpChecking(false);
       setTotpRequired(true);
       setTotpVerified(true);
     },
@@ -439,44 +549,98 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    let mounted = true;
     refreshSetupStatus();
 
+    const applySessionUpdate = (nextSession: Session | null) => {
+      if (!mounted) return;
+      const prev = sessionRef.current;
+      const sameUser = Boolean(prev?.user?.id && nextSession?.user?.id && prev.user.id === nextSession.user.id);
+      const sameToken = Boolean(prev?.access_token && nextSession?.access_token && prev.access_token === nextSession.access_token);
+      const sameExpiry = prev?.expires_at === nextSession?.expires_at;
+
+      if (!nextSession) {
+        sessionRef.current = null;
+        totpResolvedUserRef.current = null;
+        setTotpChecking(false);
+        setSession(null);
+        setAuthLoading(false);
+        return;
+      }
+
+      if (sameUser && sameToken && sameExpiry) {
+        // Tab-switch / visibilitychange SIGNED_IN re-emit with identical session:
+        // do NOT touch totpChecking or replace session reference.
+        setAuthLoading(false);
+        return;
+      }
+
+      sessionRef.current = nextSession;
+      // Only gate UI on TOTP check when user is newly hydrating / switching user.
+      // Background TOKEN_REFRESHED for an already-verified user stays completely seamless.
+      if (totpResolvedUserRef.current !== nextSession.user.id) {
+        setTotpChecking(true);
+      }
+      setSession(nextSession);
+      setAuthLoading(false);
+    };
+
     Promise.race([
-      supabase.auth.getSession(),
-      new Promise<{ data: { session: null } }>((resolve) =>
-        setTimeout(() => resolve({ data: { session: null } }), 2500)
+      supabase.auth.getSession().then((res) => ({ timedOut: false as const, res })),
+      new Promise<{ timedOut: true }>((resolve) =>
+        setTimeout(() => resolve({ timedOut: true }), 5000)
       ),
     ])
-      .then(({ data }) => {
-        if (data.session) {
-          setTotpChecking(true);
+      .then((outcome) => {
+        if (!mounted) return;
+        if (outcome.timedOut) {
+          // Do NOT clobber an already-hydrated session on timeout; onAuthStateChange
+          // will continue hydrating if a token finishes refreshing in background.
+          setAuthLoading(false);
+          return;
         }
-        setSession(data.session ?? null);
-        setAuthLoading(false);
+        applySessionUpdate(outcome.res.data.session ?? null);
       })
       .catch(() => {
-        setSession(null);
+        if (!mounted) return;
+        if (!sessionRef.current) {
+          setSession(null);
+        }
         setAuthLoading(false);
       });
 
     const { data: listener } = supabase.auth.onAuthStateChange(
       (event, nextSession) => {
+        if (!mounted) return;
         if (event === 'PASSWORD_RECOVERY') {
           setPasswordRecoveryMode(true);
         } else if (event === 'SIGNED_OUT') {
           setPasswordRecoveryMode(false);
           clearTotpProof();
+          totpResolvedUserRef.current = null;
+          prefsHydratedForUserRef.current = null;
+          sessionRef.current = null;
           setTotpRequired(false);
           setTotpVerified(true);
-        } else if (nextSession) {
-          setTotpChecking(true);
+          setTotpCheckError(null);
+          setIpBlockedError(null);
+          setTotpChecking(false);
+          setSession(null);
+          setAuthLoading(false);
+          return;
         }
-        setSession(nextSession ?? null);
-        setAuthLoading(false);
+
+        if (!nextSession && event === 'INITIAL_SESSION' && sessionRef.current) {
+          setAuthLoading(false);
+          return;
+        }
+
+        applySessionUpdate(nextSession ?? null);
       }
     );
 
     return () => {
+      mounted = false;
       listener.subscription.unsubscribe();
     };
   }, [refreshSetupStatus]);
@@ -549,6 +713,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = useCallback(async () => {
     clearTotpProof(userId);
+    totpResolvedUserRef.current = null;
+    sessionRef.current = null;
     await supabase.auth.signOut();
     setSignedUrlEntries({});
     prefsHydratedForUserRef.current = null;
@@ -557,6 +723,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setTotpVerified(true);
     setTotpCheckError(null);
     setIpBlockedError(null);
+    setTotpChecking(false);
   }, [userId]);
 
   return (

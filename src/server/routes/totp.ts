@@ -10,7 +10,7 @@ import {
   verifyRecoveryCode,
   verifyTotpProofToken,
 } from '../totpSecurity.ts';
-import { requireActiveStaff, requireOwner, type AuthenticatedRequest } from '../middleware.ts';
+import { requireActiveStaff, requireOwner, UUID_SCHEMA, type AuthenticatedRequest } from '../middleware.ts';
 import { createRateLimiter, extractRequestIp } from '../rateLimit.ts';
 
 const totpRateLimiter = createRateLimiter({
@@ -103,9 +103,9 @@ export function registerTotpRoutes(app: Express) {
   app.post('/api/erp/auth/totp-verify', totpRateLimiter, requireActiveStaff, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const admin = req.supabaseAdmin;
-      const { token } = req.body as { token?: string };
-      if (!admin || !req.staffUser || !token) {
-        res.status(400).json({ error: 'Verification code required.' });
+      const { token } = req.body as { token?: unknown };
+      if (!admin || !req.staffUser || typeof token !== 'string' || !token.trim() || token.trim().length > 64) {
+        res.status(400).json({ error: 'Valid verification code required.' });
         return;
       }
 
@@ -149,9 +149,9 @@ export function registerTotpRoutes(app: Express) {
   app.post('/api/erp/auth/totp-validate', totpRateLimiter, requireActiveStaff, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const admin = req.supabaseAdmin;
-      const { token } = req.body as { token?: string };
-      if (!admin || !req.staffUser || !token) {
-        res.status(400).json({ error: 'TOTP token required.' });
+      const { token } = req.body as { token?: unknown };
+      if (!admin || !req.staffUser || typeof token !== 'string' || !token.trim() || token.trim().length > 64) {
+        res.status(400).json({ error: 'Valid TOTP token required.' });
         return;
       }
 
@@ -200,13 +200,13 @@ export function registerTotpRoutes(app: Express) {
   app.post('/api/erp/auth/totp-reset', requireActiveStaff, requireOwner, async (req: AuthenticatedRequest, res: Response) => {
     try {
       const admin = req.supabaseAdmin;
-      const { userId } = req.body as { userId?: string };
-      if (!admin || !userId) {
-        res.status(400).json({ error: 'User ID required.' });
+      const parsedUserId = UUID_SCHEMA.safeParse(req.body?.userId);
+      if (!admin || !parsedUserId.success) {
+        res.status(400).json({ error: 'Valid staff userId UUID required.' });
         return;
       }
 
-      await admin.from('staff_totp').delete().eq('user_id', userId);
+      await admin.from('staff_totp').delete().eq('user_id', parsedUserId.data);
       res.json({ success: true, message: 'Staff two-factor authentication has been reset by Owner.' });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to reset 2FA.' });

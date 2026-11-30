@@ -1,5 +1,6 @@
 import type { Express, Request, Response } from 'express';
 import { getSupabaseAdmin } from '../config.ts';
+import { extractRequestIp } from '../rateLimit.ts';
 
 export function registerShareRoutes(app: Express): void {
   // Public minimal view-only shared bill endpoint (no staff session required; rate limited per IP)
@@ -15,10 +16,7 @@ export function registerShareRoutes(app: Express): void {
     }
 
     try {
-      const forwarded = String(req.headers['x-forwarded-for'] || '')
-        .split(',')[0]
-        .trim();
-      const clientIp = forwarded || req.ip || 'unknown';
+      const clientIp = extractRequestIp(req);
       const nowMs = Date.now();
       const windowMs = 60_000;
       const limit = Number(process.env.SHARE_RATE_LIMIT_MAX || 60);

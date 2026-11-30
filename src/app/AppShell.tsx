@@ -159,6 +159,7 @@ export function AppShell() {
     setTheme,
     signedUrlCache,
     isModuleEnabled,
+    refreshWorkspace,
     signOut,
     t,
   } = useApp();
@@ -1015,7 +1016,7 @@ export function AppShell() {
               onNavigate={navigate}
             >
               <div className="max-w-6xl mx-auto p-4 sm:p-6">
-                <ImportExportPanel />
+                <ImportExportPanel onImported={() => void refreshWorkspace()} />
               </div>
             </RequireRole>
           )}

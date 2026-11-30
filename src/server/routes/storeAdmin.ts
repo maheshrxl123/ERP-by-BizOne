@@ -100,17 +100,32 @@ const zoneSchema = z.object({
   is_active: z.boolean().default(true),
 });
 
-const couponSchema = z.object({
-  code: z.string().trim().min(2).max(40),
-  description: z.string().trim().max(200).nullable().optional(),
-  discount_type: z.enum(['pct', 'flat']),
-  discount_value: z.number().positive(),
-  min_order_amount: z.number().min(0).default(0),
-  max_discount: z.number().min(0).nullable().optional(),
-  valid_until: z.string().trim().nullable().optional(),
-  usage_limit: z.number().int().positive().nullable().optional(),
-  is_active: z.boolean().default(true),
-});
+const couponSchema = z
+  .object({
+    code: z.string().trim().min(2).max(40),
+    description: z.string().trim().max(200).nullable().optional(),
+    discount_type: z.enum(['pct', 'flat']),
+    discount_value: z.number().finite().positive(),
+    min_order_amount: z.number().finite().min(0).default(0),
+    max_discount: z.number().finite().min(0).nullable().optional(),
+    valid_until: z
+      .string()
+      .trim()
+      .nullable()
+      .optional()
+      .transform((v) => (v && v.length > 0 ? v : null)),
+    usage_limit: z.number().int().positive().nullable().optional(),
+    is_active: z.boolean().default(true),
+  })
+  .superRefine((val, ctx) => {
+    if (val.discount_type === 'pct' && val.discount_value > 100) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Percentage discount cannot exceed 100%.',
+        path: ['discount_value'],
+      });
+    }
+  });
 
 const bannerSchema = z.object({
   title: z.string().trim().min(1).max(160),
@@ -142,6 +157,10 @@ export function registerStoreAdminRoutes(app: Express): void {
   const guard = [requireActiveStaff, requireModuleEnabled('online_store', 'inventory')] as const;
 
   app.get('/api/store-admin/overview', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager', 'storekeeper', 'cashier', 'accountant'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Insufficient permission to view store administration overview.' });
+      return;
+    }
     const admin = req.supabaseAdmin!;
     const userClient = createUserScopedClient(req.headers.authorization!);
     try {
@@ -468,13 +487,28 @@ export function registerStoreAdminRoutes(app: Express): void {
 
     const admin = req.supabaseAdmin!;
     try {
-      const targetStatus = req.body?.status as StoreOrderStatus | undefined;
+      const targetStatusRaw = req.body?.status;
+      const validStatuses: StoreOrderStatus[] = [
+        'pending',
+        'confirmed',
+        'packing',
+        'out_for_delivery',
+        'ready_for_pickup',
+        'delivered',
+        'picked_up',
+        'cancelled',
+      ];
+      if (targetStatusRaw !== undefined && !validStatuses.includes(targetStatusRaw as StoreOrderStatus)) {
+        res.status(400).json({ error: 'Invalid target order status.' });
+        return;
+      }
+      const targetStatus = targetStatusRaw as StoreOrderStatus | undefined;
       const deliveryTripId =
         req.body?.delivery_trip_id === null || req.body?.delivery_trip_id === ''
           ? null
           : req.body?.delivery_trip_id;
       const internalNotes =
-        typeof req.body?.internal_notes === 'string' ? req.body.internal_notes.trim() || null : undefined;
+        typeof req.body?.internal_notes === 'string' ? req.body.internal_notes.trim().slice(0, 1000) || null : undefined;
 
       if (deliveryTripId !== undefined && deliveryTripId !== null && !UUID_SCHEMA.safeParse(deliveryTripId).success) {
         res.status(400).json({ error: 'Invalid delivery trip ID.' });
@@ -545,6 +579,10 @@ export function registerStoreAdminRoutes(app: Express): void {
 
   // Delivery Trips CRUD
   app.post('/api/store-admin/trips', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager', 'storekeeper'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can create delivery trips.' });
+      return;
+    }
     const parsed = tripSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid trip payload.' });
@@ -567,6 +605,10 @@ export function registerStoreAdminRoutes(app: Express): void {
   }));
 
   app.patch('/api/store-admin/trips/:id', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager', 'storekeeper', 'cashier'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Insufficient permission to update delivery trips.' });
+      return;
+    }
     const parsedId = UUID_SCHEMA.safeParse(req.params.id);
     if (!parsedId.success) {
       res.status(400).json({ error: 'Valid trip ID required.' });
@@ -592,6 +634,10 @@ export function registerStoreAdminRoutes(app: Express): void {
 
   // Delivery Zones CRUD
   app.post('/api/store-admin/zones', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager', 'storekeeper'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can manage delivery zones.' });
+      return;
+    }
     const parsed = zoneSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid zone data.' });
@@ -610,6 +656,10 @@ export function registerStoreAdminRoutes(app: Express): void {
   }));
 
   app.patch('/api/store-admin/zones/:id', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager', 'storekeeper'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can manage delivery zones.' });
+      return;
+    }
     const parsedId = UUID_SCHEMA.safeParse(req.params.id);
     const parsed = zoneSchema.partial().safeParse(req.body);
     if (!parsedId.success || !parsed.success) {
@@ -630,6 +680,10 @@ export function registerStoreAdminRoutes(app: Express): void {
   }));
 
   app.delete('/api/store-admin/zones/:id', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager', 'storekeeper'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can delete delivery zones.' });
+      return;
+    }
     const parsedId = UUID_SCHEMA.safeParse(req.params.id);
     if (!parsedId.success) {
       res.status(400).json({ error: 'Valid zone ID required.' });
@@ -641,6 +695,10 @@ export function registerStoreAdminRoutes(app: Express): void {
 
   // Coupons CRUD
   app.post('/api/store-admin/coupons', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner or Manager can create coupons.' });
+      return;
+    }
     const parsed = couponSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid coupon data.' });
@@ -659,10 +717,45 @@ export function registerStoreAdminRoutes(app: Express): void {
   }));
 
   app.patch('/api/store-admin/coupons/:id', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner or Manager can update coupons.' });
+      return;
+    }
     const parsedId = UUID_SCHEMA.safeParse(req.params.id);
-    const parsed = couponSchema.partial().safeParse(req.body);
+    const couponPatchSchema = z.object({
+      code: z.string().trim().min(2).max(40).optional(),
+      description: z.string().trim().max(200).nullable().optional(),
+      discount_type: z.enum(['pct', 'flat']).optional(),
+      discount_value: z.number().finite().positive().optional(),
+      min_order_amount: z.number().finite().min(0).optional(),
+      max_discount: z.number().finite().min(0).nullable().optional(),
+      valid_until: z
+        .string()
+        .trim()
+        .nullable()
+        .optional()
+        .transform((v) => (v === undefined ? undefined : v && v.length > 0 ? v : null)),
+      usage_limit: z.number().int().positive().nullable().optional(),
+      is_active: z.boolean().optional(),
+    });
+    const parsed = couponPatchSchema.safeParse(req.body);
     if (!parsedId.success || !parsed.success) {
-      res.status(400).json({ error: 'Valid coupon ID and update payload required.' });
+      res.status(400).json({ error: parsed.success ? 'Valid coupon ID required.' : parsed.error.issues[0]?.message || 'Valid coupon update payload required.' });
+      return;
+    }
+    const { data: existingCoupon } = await req.supabaseAdmin!
+      .from('store_coupons')
+      .select('id, discount_type, discount_value')
+      .eq('id', parsedId.data)
+      .maybeSingle();
+    if (!existingCoupon) {
+      res.status(404).json({ error: 'Coupon not found.' });
+      return;
+    }
+    const nextType = parsed.data.discount_type ?? existingCoupon.discount_type;
+    const nextValue = parsed.data.discount_value ?? Number(existingCoupon.discount_value);
+    if (nextType === 'pct' && nextValue > 100) {
+      res.status(400).json({ error: 'Percentage discount cannot exceed 100%.' });
       return;
     }
     const patch = {
@@ -683,6 +776,10 @@ export function registerStoreAdminRoutes(app: Express): void {
   }));
 
   app.delete('/api/store-admin/coupons/:id', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner or Manager can delete coupons.' });
+      return;
+    }
     const parsedId = UUID_SCHEMA.safeParse(req.params.id);
     if (!parsedId.success) {
       res.status(400).json({ error: 'Valid coupon ID required.' });
@@ -694,6 +791,10 @@ export function registerStoreAdminRoutes(app: Express): void {
 
   // Banners CRUD
   app.post('/api/store-admin/banners', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager', 'storekeeper'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can manage banners.' });
+      return;
+    }
     const parsed = bannerSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid banner data.' });
@@ -712,6 +813,10 @@ export function registerStoreAdminRoutes(app: Express): void {
   }));
 
   app.patch('/api/store-admin/banners/:id', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager', 'storekeeper'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can manage banners.' });
+      return;
+    }
     const parsedId = UUID_SCHEMA.safeParse(req.params.id);
     const parsed = bannerSchema.partial().safeParse(req.body);
     if (!parsedId.success || !parsed.success) {
@@ -732,6 +837,10 @@ export function registerStoreAdminRoutes(app: Express): void {
   }));
 
   app.delete('/api/store-admin/banners/:id', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager', 'storekeeper'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can delete banners.' });
+      return;
+    }
     const parsedId = UUID_SCHEMA.safeParse(req.params.id);
     if (!parsedId.success) {
       res.status(400).json({ error: 'Valid banner ID required.' });
@@ -743,6 +852,10 @@ export function registerStoreAdminRoutes(app: Express): void {
 
   // Static Pages CRUD
   app.post('/api/store-admin/pages', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner or Manager can manage storefront CMS pages.' });
+      return;
+    }
     const parsed = pageSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid page data.' });
@@ -769,6 +882,10 @@ export function registerStoreAdminRoutes(app: Express): void {
   }));
 
   app.delete('/api/store-admin/pages/:id', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner or Manager can delete storefront CMS pages.' });
+      return;
+    }
     const parsedId = UUID_SCHEMA.safeParse(req.params.id);
     if (!parsedId.success) {
       res.status(400).json({ error: 'Valid page ID required.' });

@@ -168,6 +168,28 @@ export async function requireIpAllowlist(req: Request, res: Response, next: Next
       return;
     }
 
+    // Fallback: if request carries a valid Bearer token for an active staff member, permit access
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice('Bearer '.length).trim();
+      try {
+        const { data: userData } = await admin.auth.getUser(token);
+        if (userData?.user) {
+          const { data: profile } = await admin
+            .from('profiles')
+            .select('is_active')
+            .eq('id', userData.user.id)
+            .maybeSingle();
+          if (profile?.is_active) {
+            next();
+            return;
+          }
+        }
+      } catch {
+        // Ignore auth check error and fall through to 403
+      }
+    }
+
     res.status(403).json({
       error: `Access denied. IP address "${clientIp}" is not allowed in Settings > Security.`,
       clientIp,

@@ -1862,4 +1862,80 @@ export function registerStorefrontRoutes(app: Express): void {
       });
     }
   }));
+
+  // Submit project quotation inquiry from storefront
+  app.post('/api/store/quotations', requireOnlineStoreEnabled, asyncHandler(async (req: Request, res: Response) => {
+    const admin = getSupabaseAdmin();
+    if (!admin) {
+      res.status(503).json({ error: 'Database not available.' });
+      return;
+    }
+
+    const quotationSchema = z.object({
+      customerName: z.string().trim().min(1).max(120),
+      customerEmail: z.string().trim().email().max(180),
+      customerPhone: z.string().trim().min(10).max(30),
+      siteAddress: z.string().trim().max(400).optional(),
+      targetDate: z.string().trim().max(20).optional(),
+      notes: z.string().trim().max(500).optional(),
+      lines: z.array(orderLineInputSchema).min(1).max(60),
+    });
+
+    const parsed = quotationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid quotation request.' });
+      return;
+    }
+
+    const input = parsed.data;
+    const now = new Date();
+    const y = String(now.getUTCFullYear()).slice(-2);
+    const m = String(now.getUTCMonth() + 1).padStart(2, '0');
+    const d = String(now.getUTCDate()).padStart(2, '0');
+    const rand = Math.floor(1000 + Math.random() * 9000);
+    const quotationNumber = `QT-${y}${m}${d}-${rand}`;
+
+    const itemIds = Array.from(new Set(input.lines.map((l) => l.itemId)));
+    const { data: itemsData } = await admin
+      .from('item_catalog_view')
+      .select('id, name, sku, base_unit_code, selling_price')
+      .in('id', itemIds);
+
+    const itemMap = new Map((itemsData || []).map((i) => [i.id, i]));
+    const resolvedLines = input.lines.map((l) => {
+      const it = itemMap.get(l.itemId);
+      return {
+        item_id: l.itemId,
+        item_name: it?.name || 'Product',
+        sku: it?.sku || '',
+        mode: l.mode,
+        qty: l.qty,
+        unit_price: Number(it?.selling_price || 0),
+      };
+    });
+
+    const { data: created, error: insErr } = await admin
+      .from('store_quotation_requests')
+      .insert({
+        quotation_number: quotationNumber,
+        customer_name: input.customerName,
+        customer_email: input.customerEmail,
+        customer_phone: input.customerPhone,
+        site_address: input.siteAddress || null,
+        target_date: input.targetDate || null,
+        notes: input.notes || null,
+        status: 'pending',
+        lines: resolvedLines,
+      })
+      .select('*')
+      .single();
+
+    if (insErr) {
+      res.status(400).json({ error: insErr.message });
+      return;
+    }
+
+    res.status(201).json({ quotation: created });
+  }));
 }
+

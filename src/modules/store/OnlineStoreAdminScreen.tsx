@@ -41,6 +41,7 @@ import type {
 
 type StoreAdminTab =
   | 'orders'
+  | 'quotations'
   | 'catalog'
   | 'trips'
   | 'zones'
@@ -82,6 +83,7 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
   const [banners, setBanners] = useState<StoreBannerRecord[]>([]);
   const [pages, setPages] = useState<StorePageRecord[]>([]);
   const [reviews, setReviews] = useState<ProductReviewRecord[]>([]);
+  const [quotations, setQuotations] = useState<any[]>([]);
   const [razorpayConfigured, setRazorpayConfigured] = useState(false);
 
   // Filters
@@ -182,6 +184,7 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
       setBanners(data.banners || []);
       setPages(data.pages || []);
       setReviews(data.reviews || []);
+      setQuotations(data.quotations || []);
       setRazorpayConfigured(Boolean(data.razorpayConfigured));
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to load Store inbox.', 'error');
@@ -189,6 +192,23 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
       setLoading(false);
     }
   }, [session?.access_token, showToast]);
+
+  const handleUpdateQuotationStatus = async (quotationId: string, status: string, adminNotes?: string) => {
+    if (!session?.access_token) return;
+    try {
+      const res = await erpFetch(`/api/erp/store-admin/quotations/${quotationId}`, session.access_token, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status, admin_notes: adminNotes }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Could not update quotation.');
+      showToast('Quotation updated successfully.', 'success');
+      void loadOverview();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Quotation update failed.', 'error');
+    }
+  };
 
   useEffect(() => {
     void loadOverview();
@@ -733,6 +753,7 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
         {(
           [
             { id: 'orders', label: `${t('storeAdmin.ordersTab')} (${orders.length})`, icon: IconPackage },
+            { id: 'quotations', label: `Quotations (${quotations.filter((q: any) => q.status === 'pending').length || quotations.length})`, icon: IconFileText },
             { id: 'catalog', label: `${t('storeAdmin.catalogTab')} (${publishedCount})`, icon: IconBuildingStore },
             { id: 'trips', label: `${t('storeAdmin.tripsTab')} (${trips.length})`, icon: IconTruck },
             { id: 'zones', label: `${t('storeAdmin.zonesTab')} (${zones.length})`, icon: IconTruck },
@@ -880,6 +901,88 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
                       <IconPrinter size={14} />
                       <span>Picking / Delivery Sheet</span>
                     </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Quotation Inquiries Management */}
+      {tab === 'quotations' && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold">Customer Project Quotation Inquiries</h3>
+            <span className="text-xs text-[var(--text-muted)]">{quotations.length} total inquiries</span>
+          </div>
+
+          {quotations.length === 0 ? (
+            <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-sm text-[var(--text-muted)]">
+              No project quotation requests received yet.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {quotations.map((qt: any) => (
+                <div key={qt.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+                    <div>
+                      <span className="font-mono font-bold text-sm">{qt.quotation_number}</span>
+                      <span className="ml-2.5 font-semibold">{qt.customer_name}</span>
+                      <span className="ml-2 text-[var(--text-muted)]">{qt.customer_phone} ({qt.customer_email})</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className={`font-mono px-2.5 py-1 rounded text-xs font-semibold uppercase ${
+                        qt.status === 'pending' ? 'bg-amber-100 text-amber-800' :
+                        qt.status === 'reviewed' ? 'bg-sky-100 text-sky-800' :
+                        qt.status === 'converted' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'
+                      }`}>
+                        {qt.status}
+                      </span>
+                      <span className="text-[var(--text-muted)]">{new Date(qt.created_at).toLocaleDateString()}</span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <p className="font-semibold text-[var(--text-muted)]">Requested Items:</p>
+                      {(qt.lines || []).map((l: any, idx: number) => (
+                        <div key={idx} className="flex justify-between gap-2">
+                          <span>{l.item_name || 'Product'} × {l.qty} {l.mode}</span>
+                          <span className="font-medium tabular-nums">{formatINR(l.unit_price * l.qty)}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="text-[var(--text-muted)] space-y-1">
+                      {qt.site_address && <p>Site Address: <span className="text-[var(--text)]">{qt.site_address}</span></p>}
+                      {qt.target_date && <p>Target Date: <span className="text-[var(--text)]">{qt.target_date}</span></p>}
+                      {qt.notes && <p>Customer Notes: <span className="text-[var(--text)]">{qt.notes}</span></p>}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border)]">
+                    <div className="flex items-center gap-2">
+                      <label className="text-[var(--text-muted)]">Update Status:</label>
+                      <select
+                        value={qt.status}
+                        onChange={(e) => void handleUpdateQuotationStatus(qt.id, e.target.value)}
+                        className="h-8 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-medium"
+                      >
+                        <option value="pending">Pending</option>
+                        <option value="reviewed">Reviewed & Priced</option>
+                        <option value="converted">Converted to Order/Estimate</option>
+                        <option value="rejected">Rejected</option>
+                      </select>
+                    </div>
+
+                    <a
+                      href={`https://wa.me/${String(qt.customer_phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(`Hello ${qt.customer_name}, regarding your quotation inquiry ${qt.quotation_number} at RV Tiles & Decor:`)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium inline-flex items-center gap-1.5"
+                    >
+                      <span>WhatsApp Customer</span>
+                    </a>
                   </div>
                 </div>
               ))}

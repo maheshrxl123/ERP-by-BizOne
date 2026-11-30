@@ -1,6 +1,7 @@
 import {
   IconBuildingStore,
   IconCreditCard,
+  IconFileText,
   IconMinus,
   IconPlus,
   IconTag,
@@ -87,6 +88,52 @@ export function StoreCheckoutDrawer({
     address?: string;
   }>({});
   const drawerRef = useRef<HTMLDivElement>(null);
+  const [quotationMode, setQuotationMode] = useState(false);
+  const [qtTargetDate, setQtTargetDate] = useState('');
+  const [qtSubmitting, setQtSubmitting] = useState(false);
+  const [qtSuccessMessage, setQtSuccessMessage] = useState<string | null>(null);
+
+  const handleRequestQuotation = async () => {
+    setError(null);
+    setQtSuccessMessage(null);
+    if (!customerSession) {
+      onRequireAuth();
+      return;
+    }
+    if (cart.length === 0) return;
+    setQtSubmitting(true);
+    try {
+      const res = await fetch('/api/store/quotations', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${customerSession.access_token}`,
+        },
+        body: JSON.stringify({
+          customerName: customerSession.customer.full_name || 'Customer',
+          customerEmail: customerSession.customer.email,
+          customerPhone: customerSession.customer.phone || '9999999999',
+          siteAddress: address.trim() || undefined,
+          targetDate: qtTargetDate.trim() || undefined,
+          notes: notes.trim() || undefined,
+          lines: cart.map((c) => ({
+            itemId: c.item.id,
+            variantId: c.variantId,
+            mode: c.mode,
+            qty: c.qty,
+          })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Unable to submit quotation request.');
+      setQtSuccessMessage(`Quotation ${data.quotation?.quotation_number || ''} submitted successfully! Our showroom team will contact you shortly.`);
+      onClearCart();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Quotation submission failed.');
+    } finally {
+      setQtSubmitting(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -675,19 +722,60 @@ export function StoreCheckoutDrawer({
               </div>
             </div>
 
+            {qtSuccessMessage && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
+                {qtSuccessMessage}
+              </div>
+            )}
+
+            {quotationMode ? (
+              <div className="space-y-2 pt-2 border-t border-stone-200">
+                <p className="text-xs font-semibold text-stone-900">Request Formal Quotation</p>
+                <input
+                  type="date"
+                  value={qtTargetDate}
+                  onChange={(e) => setQtTargetDate(e.target.value)}
+                  placeholder="Target delivery / site date"
+                  aria-label="Target delivery or site date"
+                  className="w-full h-10 px-3 rounded-xl border border-stone-300 text-xs bg-white"
+                />
+                <button
+                  type="button"
+                  disabled={qtSubmitting}
+                  onClick={() => void handleRequestQuotation()}
+                  className="w-full h-12 rounded-xl bg-sky-700 hover:bg-sky-600 text-white text-sm font-semibold disabled:opacity-50 flex items-center justify-center gap-1.5"
+                >
+                  <IconFileText size={16} />
+                  <span>{qtSubmitting ? 'Submitting Quotation...' : 'Submit Formal Quotation Request'}</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={submitting || visiblePricingErrors.length > 0}
+                onClick={() => void handlePlaceOrder()}
+                className="w-full h-12 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-sm font-semibold disabled:opacity-50"
+              >
+                {!customerSession
+                  ? 'Sign In to Place Order'
+                  : submitting
+                    ? 'Processing Order...'
+                    : paymentMethod === 'razorpay'
+                      ? `Pay ${formatInr(pricing.grandTotal)} Online`
+                      : `Confirm Order · ${formatInr(pricing.grandTotal)}`}
+              </button>
+            )}
+
             <button
               type="button"
-              disabled={submitting || visiblePricingErrors.length > 0}
-              onClick={() => void handlePlaceOrder()}
-              className="w-full h-12 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-sm font-semibold disabled:opacity-50"
+              onClick={() => {
+                setQuotationMode(!quotationMode);
+                setQtSuccessMessage(null);
+              }}
+              className="w-full h-10 rounded-xl border border-stone-300 hover:bg-stone-100 text-stone-700 text-xs font-semibold flex items-center justify-center gap-1.5"
             >
-              {!customerSession
-                ? 'Sign In to Place Order'
-                : submitting
-                  ? 'Processing Order...'
-                  : paymentMethod === 'razorpay'
-                    ? `Pay ${formatInr(pricing.grandTotal)} Online`
-                    : `Confirm Order · ${formatInr(pricing.grandTotal)}`}
+              <IconFileText size={14} />
+              <span>{quotationMode ? 'Switch to Direct Order Checkout' : 'Request Formal Project Quotation'}</span>
             </button>
           </div>
         )}

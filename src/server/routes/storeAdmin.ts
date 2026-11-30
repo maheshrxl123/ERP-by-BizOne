@@ -173,6 +173,7 @@ export function registerStoreAdminRoutes(app: Express): void {
         { data: banners },
         { data: pages },
         { data: reviews },
+        { data: quotations },
         { data: categories },
         { data: brands },
         { data: units },
@@ -186,6 +187,7 @@ export function registerStoreAdminRoutes(app: Express): void {
         admin.from('store_banners').select('*').order('sort_order', { ascending: true }),
         admin.from('store_pages').select('*').order('title'),
         admin.from('product_reviews').select('*').order('created_at', { ascending: false }).limit(200),
+        admin.from('store_quotation_requests').select('*').order('created_at', { ascending: false }).limit(200),
         admin.from('item_categories').select('*').eq('is_active', true).order('name'),
         admin.from('brands').select('*').eq('is_active', true).order('name'),
         admin.from('item_units').select('*').eq('is_active', true).order('is_system', { ascending: false }).order('code'),
@@ -231,10 +233,11 @@ export function registerStoreAdminRoutes(app: Express): void {
         banners: banners || [],
         pages: pages || [],
         reviews: mappedReviews,
+        quotations: quotations || [],
         categories: categories || [],
         brands: brands || [],
         units: units || [],
-        razorpayConfigured: Boolean(razorpaySlot?.enabled && razorpaySlot?.has_secret),
+        razorpayConfigured: Boolean((razorpaySlot as { enabled?: boolean; has_secret?: boolean } | null)?.enabled && (razorpaySlot as { enabled?: boolean; has_secret?: boolean } | null)?.has_secret),
       });
     } catch (err) {
       res.status(500).json({
@@ -918,5 +921,34 @@ export function registerStoreAdminRoutes(app: Express): void {
       return;
     }
     res.json({ review: data });
+  }));
+
+  // Quotation Requests Management
+  app.patch('/api/store-admin/quotations/:id', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager', 'storekeeper', 'cashier', 'accountant'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Insufficient permission to manage quotations.' });
+      return;
+    }
+    const parsedId = UUID_SCHEMA.safeParse(req.params.id);
+    const status = String(req.body?.status || '');
+    const adminNotes = typeof req.body?.admin_notes === 'string' ? req.body.admin_notes.trim().slice(0, 1000) : null;
+    if (!parsedId.success || !['pending', 'reviewed', 'converted', 'rejected'].includes(status)) {
+      res.status(400).json({ error: 'Valid quotation ID and valid status required.' });
+      return;
+    }
+    const updatePayload: Record<string, unknown> = { status };
+    if (adminNotes !== null) updatePayload.admin_notes = adminNotes;
+
+    const { data, error } = await req.supabaseAdmin!
+      .from('store_quotation_requests')
+      .update(updatePayload)
+      .eq('id', parsedId.data)
+      .select('*')
+      .single();
+    if (error) {
+      res.status(400).json({ error: error.message });
+      return;
+    }
+    res.json({ quotation: data });
   }));
 }

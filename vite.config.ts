@@ -71,9 +71,27 @@ export default defineConfig(() => {
       }),
     ],
     resolve: {
+      dedupe: ['react', 'react-dom'],
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+    },
+    optimizeDeps: {
+      entries: ['index.html', 'erp.html'],
+      include: [
+        'react',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'react-dom',
+        'react-dom/client',
+        '@supabase/supabase-js',
+        '@tabler/icons-react',
+        'qrcode',
+        'read-excel-file/universal',
+        'write-excel-file/universal',
+        '@zxing/browser',
+        '@zxing/library',
+      ],
     },
     build: {
       rollupOptions: {

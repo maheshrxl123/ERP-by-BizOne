@@ -286,6 +286,7 @@ async function startServer() {
     app.get(['/ERP', '/ERP/*'], requireIpAllowlist, async (req: Request, res: Response, next: NextFunction) => {
       try {
         res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        res.setHeader('Cache-Control', 'no-store');
         const rawHtml = await fs.promises.readFile(path.join(__dirname, 'erp.html'), 'utf8');
         const html = await vite.transformIndexHtml(req.originalUrl, rawHtml);
         res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(html);
@@ -299,6 +300,7 @@ async function startServer() {
 
     app.get('*', async (req: Request, res: Response, next: NextFunction) => {
       try {
+        res.setHeader('Cache-Control', 'no-store');
         const rawHtml = await fs.promises.readFile(path.join(__dirname, 'index.html'), 'utf8');
         const html = await vite.transformIndexHtml(req.originalUrl, rawHtml);
         res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(html);

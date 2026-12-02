@@ -22,7 +22,7 @@ export interface UploadedImageItem {
 
 interface ImageUploadProps {
   label: string;
-  purpose: 'avatar' | 'business_logo' | 'upi_qr' | 'item_image' | 'store_banner';
+  purpose: 'avatar' | 'business_logo' | 'upi_qr' | 'item_image' | 'store_banner' | 'store_category';
   multiple?: boolean;
   value: UploadedImageItem[];
   onChange: (next: UploadedImageItem[]) => void;

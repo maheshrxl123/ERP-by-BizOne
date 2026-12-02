@@ -22,6 +22,7 @@ const uploadFileSchema = z.object({
     'item_image',
     'attachment',
     'store_banner',
+    'store_category',
   ]),
   entityType: z
     .enum([
@@ -34,6 +35,7 @@ const uploadFileSchema = z.object({
       'bill',
       'party',
       'store_banner',
+      'store_category',
     ])
     .optional(),
   entityId: z.string().trim().max(128).optional(),
@@ -150,9 +152,14 @@ export function registerFileRoutes(app: Express): void {
           }
         }
 
-        if (input.purpose === 'store_banner' || input.entityType === 'store_banner') {
+        if (
+          input.purpose === 'store_banner' ||
+          input.entityType === 'store_banner' ||
+          input.purpose === 'store_category' ||
+          input.entityType === 'store_category'
+        ) {
           if (input.mimeType === 'application/pdf') {
-            res.status(400).json({ error: 'Storefront banners support JPEG, PNG, and WebP images only.' });
+            res.status(400).json({ error: 'Storefront visuals support JPEG, PNG, and WebP images only.' });
             return;
           }
           const storeEnabled = await isModuleEnabledServer('online_store');
@@ -161,7 +168,7 @@ export function registerFileRoutes(app: Express): void {
             return;
           }
           if (!['owner', 'manager', 'storekeeper'].includes(role)) {
-            res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can upload store banners.' });
+            res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can upload storefront media.' });
             return;
           }
         }
@@ -348,11 +355,11 @@ export function registerFileRoutes(app: Express): void {
             });
             return;
           }
-        } else if (fileRow.purpose === 'store_banner') {
+        } else if (fileRow.purpose === 'store_banner' || fileRow.purpose === 'store_category') {
           const storeEnabled = await isModuleEnabledServer('online_store');
           if (!storeEnabled || !['owner', 'manager', 'storekeeper', 'cashier'].includes(role)) {
             res.status(403).json({
-              error: 'You do not have permission to access storefront banners.',
+              error: 'You do not have permission to access storefront media.',
             });
             return;
           }
@@ -584,10 +591,10 @@ export function registerFileRoutes(app: Express): void {
             });
             return;
           }
-        } else if (fileRow.purpose === 'store_banner') {
+        } else if (fileRow.purpose === 'store_banner' || fileRow.purpose === 'store_category') {
           const storeEnabled = await isModuleEnabledServer('online_store');
           if (!storeEnabled || !['owner', 'manager', 'storekeeper'].includes(role)) {
-            res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can delete store banners.' });
+            res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can delete storefront media.' });
             return;
           }
         } else if (role !== 'owner' && fileRow.uploaded_by !== req.staffUser!.id) {

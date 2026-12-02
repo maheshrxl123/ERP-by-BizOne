@@ -10,7 +10,7 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { useEffect, useRef, useState } from 'react';
-import { computeStoreOrderTotals, matchDeliveryZone } from '../../core/storeCatalog';
+import { computeStoreOrderTotals, matchDeliveryZone, resolveItemSqftPerBox } from '../../core/storeCatalog';
 import type { StoreOrderRecord } from '../../types/decorbiz';
 import { StoreImage } from './StoreImage';
 import {
@@ -54,11 +54,258 @@ interface StoreCheckoutDrawerProps {
   config: StoreConfigPayload;
   cart: StoreCartItem[];
   customerSession: StoreCustomerSession | null;
+  defaultPincode?: string;
   onUpdateQty: (key: string, nextBaseQty: number) => void;
+  onUpdateLine?: (
+    key: string,
+    next: { mode: 'boxes' | 'sqft' | 'base'; qty: number; wastagePct: number }
+  ) => void;
   onRemoveItem: (key: string) => void;
   onClearCart: () => void;
   onRequireAuth: () => void;
   onOrderComplete: (order: StoreOrderRecord) => void;
+}
+
+function CheckoutCartLineRow({
+  line,
+  onUpdateQty,
+  onUpdateLine,
+  onRemoveItem,
+}: {
+  line: StoreCartItem;
+  onUpdateQty: (key: string, nextBaseQty: number) => void;
+  onUpdateLine?: (
+    key: string,
+    next: { mode: 'boxes' | 'sqft' | 'base'; qty: number; wastagePct: number }
+  ) => void;
+  onRemoveItem: (key: string) => void;
+}) {
+  const sqftPerBox = resolveItemSqftPerBox(line.item.specs, line.sqftCovered, line.baseQty);
+  const isTileWithCoverage = line.item.product_line === 'tiles_slabs' && Boolean(sqftPerBox);
+  const [sqftDraft, setSqftDraft] = useState<string>(() => String(line.qty || ''));
+
+  useEffect(() => {
+    if (line.mode === 'sqft') {
+      setSqftDraft(String(line.qty));
+    }
+  }, [line.mode, line.qty]);
+
+  const handleSqftStep = (deltaSqft: number) => {
+    const nextSqft = Math.max(1, Math.round((Number(line.qty) || 1) + deltaSqft));
+    setSqftDraft(String(nextSqft));
+    if (onUpdateLine) {
+      onUpdateLine(line.key, {
+        mode: 'sqft',
+        qty: nextSqft,
+        wastagePct: line.wastagePct || 0,
+      });
+    }
+  };
+
+  const commitSqftDraft = (raw: string) => {
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setSqftDraft(String(line.qty));
+      return;
+    }
+    if (onUpdateLine) {
+      onUpdateLine(line.key, {
+        mode: 'sqft',
+        qty: parsed,
+        wastagePct: line.wastagePct || 0,
+      });
+    }
+  };
+
+  return (
+    <div className="flex gap-3 p-3 rounded-xl border border-stone-200 bg-stone-50/70">
+      <StoreImage
+        src={getProductImageSrc(line.item)}
+        fallbackSrc={LINE_FALLBACK_IMAGES[line.item.product_line] || LINE_FALLBACK_IMAGES.tiles_slabs}
+        alt={line.item.name}
+        width={64}
+        height={64}
+        wrapperClassName="relative w-16 h-16 rounded-lg overflow-hidden border border-stone-200 shrink-0"
+        className="w-full h-full object-cover"
+      />
+      <div className="flex-1 min-w-0">
+        <div className="flex items-start justify-between gap-2">
+          <p className="text-xs font-semibold text-stone-900 truncate">{line.item.name}</p>
+          <button
+            type="button"
+            onClick={() => onRemoveItem(line.key)}
+            className="text-stone-400 hover:text-red-600 p-0.5"
+            aria-label={`Remove ${line.item.name}`}
+          >
+            <IconTrash size={14} />
+          </button>
+        </div>
+        {line.variantName && <p className="text-[11px] text-stone-500">{line.variantName}</p>}
+        <p className="text-[11px] text-stone-500 tabular-nums mt-0.5">
+          {formatInr(line.unitPrice)} / {line.item.base_unit_code}
+          {line.sqftCovered ? ` · ${line.sqftCovered} sq.ft covered` : ''}
+        </p>
+
+        {isTileWithCoverage && onUpdateLine && (
+          <div className="flex items-center gap-1.5 mt-2">
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateLine(line.key, {
+                  mode: 'boxes',
+                  qty: line.baseQty,
+                  wastagePct: 0,
+                })
+              }
+              className={`px-2 py-1 rounded text-[11px] font-medium border ${
+                line.mode !== 'sqft'
+                  ? 'border-stone-900 bg-stone-900 text-white'
+                  : 'border-stone-300 bg-white text-stone-700 hover:bg-stone-100'
+              }`}
+            >
+              Boxes
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const initialSqft =
+                  line.mode === 'sqft'
+                    ? line.qty
+                    : Math.max(1, Math.round(line.sqftCovered || line.baseQty * (sqftPerBox || 1)));
+                setSqftDraft(String(initialSqft));
+                onUpdateLine(line.key, {
+                  mode: 'sqft',
+                  qty: initialSqft,
+                  wastagePct: line.mode === 'sqft' ? line.wastagePct || 0 : 10,
+                });
+              }}
+              className={`px-2 py-1 rounded text-[11px] font-medium border ${
+                line.mode === 'sqft'
+                  ? 'border-stone-900 bg-stone-900 text-white'
+                  : 'border-stone-300 bg-white text-stone-700 hover:bg-stone-100'
+              }`}
+            >
+              Room Sq.ft
+            </button>
+          </div>
+        )}
+
+        {line.mode === 'sqft' && isTileWithCoverage && onUpdateLine ? (
+          <div className="mt-2 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center rounded-lg border border-stone-300 bg-white">
+                <button
+                  type="button"
+                  onClick={() => handleSqftStep(-10)}
+                  aria-label={`Decrease room sq.ft for ${line.item.name}`}
+                  className="w-8 h-8 flex items-center justify-center text-stone-700 hover:bg-stone-100"
+                >
+                  <IconMinus size={12} />
+                </button>
+                <div className="flex items-center px-1.5">
+                  <input
+                    type="number"
+                    min={1}
+                    step="any"
+                    aria-label={`Room sq.ft for ${line.item.name}`}
+                    value={sqftDraft}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSqftDraft(val);
+                      const parsed = Number(val);
+                      if (Number.isFinite(parsed) && parsed > 0) {
+                        onUpdateLine(line.key, {
+                          mode: 'sqft',
+                          qty: parsed,
+                          wastagePct: line.wastagePct || 0,
+                        });
+                      }
+                    }}
+                    onBlur={() => commitSqftDraft(sqftDraft)}
+                    className="w-16 text-center text-xs font-semibold tabular-nums text-stone-900 bg-transparent focus:outline-none"
+                  />
+                  <span className="text-[11px] text-stone-500 pr-1">sq.ft</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleSqftStep(10)}
+                  aria-label={`Increase room sq.ft for ${line.item.name}`}
+                  className="w-8 h-8 flex items-center justify-center text-stone-700 hover:bg-stone-100"
+                >
+                  <IconPlus size={12} />
+                </button>
+              </div>
+              <span className="text-xs font-bold text-stone-900 tabular-nums">
+                {formatInr(line.unitPrice * line.baseQty)}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <label className="inline-flex items-center gap-1.5 text-stone-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Number(line.wastagePct || 0) >= 10}
+                  onChange={(e) =>
+                    onUpdateLine(line.key, {
+                      mode: 'sqft',
+                      qty: line.qty,
+                      wastagePct: e.target.checked ? 10 : 0,
+                    })
+                  }
+                  className="w-3.5 h-3.5 accent-stone-900"
+                />
+                <span>+10% wastage</span>
+              </label>
+              <span className="text-stone-600 font-medium tabular-nums">
+                = {line.baseQty} {line.item.base_unit_code}
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between mt-2">
+            <div className="inline-flex items-center rounded-lg border border-stone-300 bg-white">
+              <button
+                type="button"
+                onClick={() => {
+                  const nextQty = Math.max(1, line.baseQty - 1);
+                  if (onUpdateLine && isTileWithCoverage) {
+                    onUpdateLine(line.key, { mode: 'boxes', qty: nextQty, wastagePct: 0 });
+                  } else {
+                    onUpdateQty(line.key, nextQty);
+                  }
+                }}
+                aria-label={`Decrease quantity for ${line.item.name}`}
+                className="w-8 h-8 flex items-center justify-center text-stone-700 hover:bg-stone-100"
+              >
+                <IconMinus size={12} />
+              </button>
+              <span className="px-2.5 text-xs font-semibold tabular-nums">
+                {line.baseQty} {line.item.base_unit_code}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextQty = line.baseQty + 1;
+                  if (onUpdateLine && isTileWithCoverage) {
+                    onUpdateLine(line.key, { mode: 'boxes', qty: nextQty, wastagePct: 0 });
+                  } else {
+                    onUpdateQty(line.key, nextQty);
+                  }
+                }}
+                aria-label={`Increase quantity for ${line.item.name}`}
+                className="w-8 h-8 flex items-center justify-center text-stone-700 hover:bg-stone-100"
+              >
+                <IconPlus size={12} />
+              </button>
+            </div>
+            <span className="text-xs font-bold text-stone-900 tabular-nums">
+              {formatInr(line.unitPrice * line.baseQty)}
+            </span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function StoreCheckoutDrawer({
@@ -67,7 +314,9 @@ export function StoreCheckoutDrawer({
   config,
   cart,
   customerSession,
+  defaultPincode = '',
   onUpdateQty,
+  onUpdateLine,
   onRemoveItem,
   onClearCart,
   onRequireAuth,
@@ -76,7 +325,7 @@ export function StoreCheckoutDrawer({
   const [fulfillmentType, setFulfillmentType] = useState<'delivery' | 'pickup'>('delivery');
   const [paymentMethod, setPaymentMethod] = useState<'cod' | 'pay_on_pickup' | 'razorpay'>('cod');
   const [address, setAddress] = useState('');
-  const [pincode, setPincode] = useState('');
+  const [pincode, setPincode] = useState(defaultPincode || '');
   const [area, setArea] = useState('');
   const [couponInput, setCouponInput] = useState('');
   const [notes, setNotes] = useState('');
@@ -100,6 +349,12 @@ export function StoreCheckoutDrawer({
       setQtPhone(profilePhone);
     }
   }, [customerSession?.customer?.phone, qtPhone]);
+
+  useEffect(() => {
+    if (defaultPincode && !pincode) {
+      setPincode(defaultPincode);
+    }
+  }, [defaultPincode, pincode]);
 
   const handleRequestQuotation = async () => {
     setError(null);
@@ -193,10 +448,16 @@ export function StoreCheckoutDrawer({
 
   useEffect(() => {
     if (customerSession?.customer) {
-      setAddress((prev) => prev || customerSession.customer.default_address || '');
-      setPincode((prev) => prev || customerSession.customer.default_pincode || '');
+      const addrs = customerSession.customer.addresses || [];
+      const defAddr = addrs.find((a) => a.is_default) || addrs[0] || null;
+      setAddress((prev) => prev || defAddr?.address || customerSession.customer.default_address || '');
+      setPincode((prev) => prev || defAddr?.pincode || customerSession.customer.default_pincode || '');
+      setArea((prev) => prev || defAddr?.area || '');
+      if (customerSession.customer.preferred_fulfillment === 'pickup' && config.pickupEnabled) {
+        setFulfillmentType('pickup');
+      }
     }
-  }, [customerSession]);
+  }, [customerSession, config.pickupEnabled]);
 
   useEffect(() => {
     if (fulfillmentType === 'pickup') {
@@ -413,65 +674,13 @@ export function StoreCheckoutDrawer({
             <>
               <div className="space-y-3">
                 {cart.map((c) => (
-                  <div
+                  <CheckoutCartLineRow
                     key={c.key}
-                    className="flex gap-3 p-3 rounded-xl border border-stone-200 bg-stone-50/70"
-                  >
-                    <StoreImage
-                      src={getProductImageSrc(c.item)}
-                      fallbackSrc={LINE_FALLBACK_IMAGES[c.item.product_line] || LINE_FALLBACK_IMAGES.tiles_slabs}
-                      alt={c.item.name}
-                      width={64}
-                      height={64}
-                      wrapperClassName="relative w-16 h-16 rounded-lg overflow-hidden border border-stone-200 shrink-0"
-                      className="w-full h-full object-cover"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-start justify-between gap-2">
-                        <p className="text-xs font-semibold text-stone-900 truncate">{c.item.name}</p>
-                        <button
-                          type="button"
-                          onClick={() => onRemoveItem(c.key)}
-                          className="text-stone-400 hover:text-red-600"
-                          aria-label="Remove item"
-                        >
-                          <IconTrash size={14} />
-                        </button>
-                      </div>
-                      {c.variantName && <p className="text-[11px] text-stone-500">{c.variantName}</p>}
-                      <p className="text-[11px] text-stone-500 tabular-nums mt-0.5">
-                        {formatInr(c.unitPrice)} / {c.item.base_unit_code}
-                        {c.sqftCovered ? ` · ${c.sqftCovered} sq.ft covered` : ''}
-                      </p>
-
-                      <div className="flex items-center justify-between mt-2">
-                        <div className="inline-flex items-center rounded-lg border border-stone-300 bg-white">
-                          <button
-                            type="button"
-                            onClick={() => onUpdateQty(c.key, Math.max(1, c.baseQty - 1))}
-                            aria-label={`Decrease quantity for ${c.item.name}`}
-                            className="w-7 h-7 flex items-center justify-center text-stone-700"
-                          >
-                            <IconMinus size={12} />
-                          </button>
-                          <span className="px-2 text-xs font-semibold tabular-nums">
-                            {c.baseQty} {c.item.base_unit_code}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => onUpdateQty(c.key, c.baseQty + 1)}
-                            aria-label={`Increase quantity for ${c.item.name}`}
-                            className="w-7 h-7 flex items-center justify-center text-stone-700"
-                          >
-                            <IconPlus size={12} />
-                          </button>
-                        </div>
-                        <span className="text-xs font-bold text-stone-900 tabular-nums">
-                          {formatInr(c.unitPrice * c.baseQty)}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
+                    line={c}
+                    onUpdateQty={onUpdateQty}
+                    onUpdateLine={onUpdateLine}
+                    onRemoveItem={onRemoveItem}
+                  />
                 ))}
               </div>
 
@@ -517,6 +726,45 @@ export function StoreCheckoutDrawer({
 
                 {fulfillmentType === 'delivery' && (
                   <div className="space-y-2.5 rounded-xl border border-stone-200 bg-stone-50 p-3.5 text-xs">
+                    {(customerSession?.customer?.addresses || []).length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] font-semibold text-stone-700">Saved Delivery Addresses</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(customerSession?.customer?.addresses || []).map((saved) => {
+                            const selected =
+                              address === saved.address && pincode === saved.pincode;
+                            return (
+                              <button
+                                key={saved.id}
+                                type="button"
+                                onClick={() => {
+                                  setPincode(saved.pincode);
+                                  setArea(saved.area || '');
+                                  setAddress(saved.address);
+                                  setDeliveryFieldErrors({});
+                                }}
+                                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium text-left transition-colors ${
+                                  selected
+                                    ? 'border-stone-900 bg-stone-900 text-white'
+                                    : 'border-stone-300 bg-white text-stone-700 hover:border-stone-500'
+                                }`}
+                              >
+                                {saved.label} · {saved.pincode}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                    {(customerSession?.customer?.company_name || customerSession?.customer?.gstin) && (
+                      <p className="text-[11px] text-stone-600">
+                        Billing Entity:{' '}
+                        <strong className="text-stone-900">
+                          {customerSession.customer.company_name || customerSession.customer.full_name}
+                        </strong>
+                        {customerSession.customer.gstin ? ` · GSTIN ${customerSession.customer.gstin}` : ''}
+                      </p>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <div>
                         <input

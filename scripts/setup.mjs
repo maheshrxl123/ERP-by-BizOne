@@ -174,7 +174,11 @@ async function applyMigrationsIfToken() {
           WHERE table_schema = 'public' AND table_name = 'store_orders' AND column_name = 'dispatched_at'
         )
         AND pg_get_functiondef('public.store_transition_order_stock(uuid,text)'::regprocedure) ILIKE '%Invalid sequential order transition%'
-      ) AS has_p35_order_workflow;
+      ) AS has_p35_order_workflow,
+      EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'store_stock_alerts'
+      ) AS has_p36_stock_alerts;
   `);
 
   const state = stateRows?.[0] || {};
@@ -218,6 +222,7 @@ async function applyMigrationsIfToken() {
     '0033_store_quotation_requests.sql': Boolean(state.has_p33_quotations),
     '0034_quotation_security_and_restore_fixes.sql': Boolean(state.has_p34_fixes),
     '0035_sequential_order_workflow_and_demo_cleanup.sql': Boolean(state.has_p35_order_workflow),
+    '0036_store_stock_alerts.sql': Boolean(state.has_p36_stock_alerts),
   };
 
   const forceSync = process.argv.includes('--force-sync');
@@ -247,6 +252,7 @@ async function applyMigrationsIfToken() {
     '0033_store_quotation_requests.sql',
     '0034_quotation_security_and_restore_fixes.sql',
     '0035_sequential_order_workflow_and_demo_cleanup.sql',
+    '0036_store_stock_alerts.sql',
   ]);
 
   for (const file of migrationFiles) {
@@ -336,7 +342,7 @@ async function verifyConnectivity() {
   await applyMigrationsIfToken();
   await verifyConnectivity();
   console.log(
-    '[setup] All DecorBiz migrations (0001..0035) & private storage bucket are verified and live.'
+    '[setup] All DecorBiz migrations (0001..0036) & private storage bucket are verified and live.'
   );
 })().catch((err) => {
   console.error('[setup] Error:', err.message);

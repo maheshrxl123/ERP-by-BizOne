@@ -159,12 +159,12 @@ export function StoreAiAssistant({
     const rawSqft = Number(specsObj?.sqft_per_box ?? suggested.sqft_per_box ?? 0);
     const sqftPerBox = Number.isFinite(rawSqft) && rawSqft > 0 ? rawSqft : null;
     onAddToCart({
-      key: `${fullItem.id}:default:base`,
+      key: `${fullItem.id}:default`,
       item: fullItem,
       variantId: null,
       variantName: null,
       unitPrice: Number(fullItem.effective_price || 0),
-      mode: 'base',
+      mode: fullItem.product_line === 'tiles_slabs' ? 'boxes' : 'base',
       qty: 1,
       baseQty: 1,
       wastagePct: 0,
@@ -176,7 +176,7 @@ export function StoreAiAssistant({
   if (hidden) return null;
 
   return (
-    <div className="fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-40 flex flex-col items-end">
+    <div className="fixed bottom-20 right-4 md:bottom-5 md:right-5 z-40 flex flex-col items-end">
       {open && (
         <section
           aria-label="Showroom Shopping Assistant"

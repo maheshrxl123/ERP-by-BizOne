@@ -98,7 +98,14 @@ export interface FileRecord {
   mime_type: string;
   size_bytes: number;
   checksum: string | null;
-  purpose: 'avatar' | 'business_logo' | 'upi_qr' | 'item_image' | 'attachment' | 'store_banner';
+  purpose:
+    | 'avatar'
+    | 'business_logo'
+    | 'upi_qr'
+    | 'item_image'
+    | 'attachment'
+    | 'store_banner'
+    | 'store_category';
   uploaded_by: string | null;
   created_at: string;
   signedUrl?: string;
@@ -1351,6 +1358,17 @@ export interface MessageLogRecord {
 // ============================================================================
 // Step 4: Retail Storefront & E-Commerce Fulfillment Types
 // ============================================================================
+export interface CustomerSavedAddress {
+  id: string;
+  label: string;
+  recipient_name: string;
+  phone: string;
+  address: string;
+  pincode: string;
+  area: string;
+  is_default: boolean;
+}
+
 export interface CustomerRecord {
   id: string;
   auth_user_id: string;
@@ -1359,6 +1377,10 @@ export interface CustomerRecord {
   phone: string | null;
   default_address: string | null;
   default_pincode: string | null;
+  company_name?: string | null;
+  gstin?: string | null;
+  preferred_fulfillment?: 'delivery' | 'pickup';
+  addresses?: CustomerSavedAddress[];
   email_verified: boolean;
   is_active: boolean;
   created_at: string;
@@ -1455,6 +1477,32 @@ export interface StoreBannerRecord {
   is_active: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface StoreShowcaseCategoryRecord {
+  id: string;
+  title: string;
+  subtitle: string;
+  product_line: string;
+  category_id: string | null;
+  cta_link: string | null;
+  image_file_id: string | null;
+  sort_order: number;
+  is_active: boolean;
+}
+
+export interface StorefrontCustomizationRecord {
+  pickup_enabled: boolean;
+  cod_enabled: boolean;
+  hero_autoplay: boolean;
+  hero_interval_ms: number;
+  hero_eyebrow: string;
+  announcement_enabled: boolean;
+  announcement_text: string;
+  category_section_title: string;
+  category_section_subtitle: string;
+  custom_categories: StoreShowcaseCategoryRecord[];
+  category_images: Record<string, string>;
 }
 
 export interface StorePageRecord {
@@ -1556,6 +1604,7 @@ export interface ProductReviewRecord {
   title: string | null;
   comment: string;
   status: 'pending' | 'approved' | 'rejected';
+  verified_buyer?: boolean;
   created_at: string;
   updated_at: string;
   item_name?: string;

@@ -5,6 +5,7 @@ import type {
   StoreCouponRecord,
   StoreDeliveryZoneRecord,
   StorePageRecord,
+  StoreShowcaseCategoryRecord,
 } from '../../types/decorbiz';
 import faucetsShowcaseImg from '../../assets/images/faucets_category_showcase_1795591930878.jpg';
 import heroBannerImg from '../../assets/images/showroom_hero_banner_1795591930771.jpg';
@@ -31,6 +32,80 @@ export const STORE_PRODUCT_LINE_LABELS: Record<string, string> = {
   other_general: 'Bath & Building Accents',
 };
 
+export interface StorePublicCategoryRecord {
+  id: string;
+  name: string;
+  description: string | null;
+  image_file_id: string | null;
+}
+
+export interface StorePublicBrandRecord {
+  id: string;
+  name: string;
+  product_line: string | null;
+}
+
+export interface StoreStockAlertRecord {
+  id: string;
+  item_id: string;
+  variant_id: string | null;
+  status: 'active' | 'notified' | 'cancelled';
+  created_at: string;
+  notified_at?: string | null;
+}
+
+export interface StoreOrderInvoiceLine {
+  id: string;
+  item_name: string;
+  variant_name: string | null;
+  sku: string | null;
+  hsn_code: string | null;
+  ordered_unit: string;
+  ordered_qty: number;
+  base_qty: number;
+  unit_price: number;
+  gst_rate: number;
+  taxable_amount: number;
+  tax_amount: number;
+  line_total: number;
+}
+
+export interface StoreOrderInvoicePayload {
+  orderNumber: string;
+  orderDate: string;
+  status: string;
+  fulfillmentType: 'delivery' | 'pickup';
+  paymentMethod: string;
+  paymentStatus: string;
+  seller: {
+    name: string;
+    gstin: string | null;
+    gstRegistered: boolean;
+    address: string | null;
+    phone: string | null;
+    email: string | null;
+    stateCode: string | null;
+  };
+  buyer: {
+    name: string;
+    companyName: string | null;
+    gstin: string | null;
+    phone: string | null;
+    email: string;
+    deliveryAddress: string | null;
+    deliveryPincode: string | null;
+  };
+  subtotal: number;
+  discountAmount: number;
+  deliveryCharge: number;
+  taxableTotal: number;
+  cgstTotal: number;
+  sgstTotal: number;
+  taxTotal: number;
+  grandTotal: number;
+  lines: StoreOrderInvoiceLine[];
+}
+
 export interface StoreConfigPayload {
   onlineStoreEnabled: boolean;
   aiAssistantEnabled?: boolean;
@@ -42,6 +117,16 @@ export interface StoreConfigPayload {
   logoUrl: string | null;
   pickupEnabled: boolean;
   codEnabled: boolean;
+  heroAutoplay?: boolean;
+  heroIntervalMs?: number;
+  heroEyebrow?: string;
+  announcementEnabled?: boolean;
+  announcementText?: string;
+  categorySectionTitle?: string;
+  categorySectionSubtitle?: string;
+  customCategories?: StoreShowcaseCategoryRecord[];
+  categories?: StorePublicCategoryRecord[];
+  brands?: StorePublicBrandRecord[];
   razorpayEnabled: boolean;
   razorpayKeyId: string | null;
   banners: StoreBannerRecord[];
@@ -69,28 +154,7 @@ export interface StoreCartItem {
   sqftCovered: number | null;
 }
 
-export type StoreRoute =
-  | { view: 'home' }
-  | { view: 'catalogue'; line?: string }
-  | { view: 'product'; slug: string }
-  | { view: 'page'; slug: string }
-  | { view: 'wishlist' }
-  | { view: 'orders' };
-
-export function parseStorePath(pathname: string): StoreRoute {
-  const clean = pathname.replace(/\/+$/, '') || '/';
-  if (clean === '/' || clean === '') return { view: 'home' };
-  if (clean === '/catalogue') return { view: 'catalogue' };
-  if (clean === '/wishlist') return { view: 'wishlist' };
-  if (clean === '/orders') return { view: 'orders' };
-  if (clean.startsWith('/product/')) {
-    return { view: 'product', slug: decodeURIComponent(clean.slice('/product/'.length)) };
-  }
-  if (clean.startsWith('/page/')) {
-    return { view: 'page', slug: decodeURIComponent(clean.slice('/page/'.length)) };
-  }
-  return { view: 'home' };
-}
+export { parseStorePath, type StoreRoute } from '../../core/storeCatalog';
 
 export function getProductImageSrc(
   item: Pick<PublishedStoreItemRecord, 'primary_image_file_id' | 'product_line'>,

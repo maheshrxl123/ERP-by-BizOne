@@ -77,7 +77,16 @@ export async function requireCustomerAuth(
     return;
   }
 
+  const meta = (userData.user.user_metadata || {}) as Record<string, unknown>;
+  const enriched: CustomerRecord = {
+    ...(customer as CustomerRecord),
+    company_name: typeof meta.company_name === 'string' ? meta.company_name : null,
+    gstin: typeof meta.gstin === 'string' ? meta.gstin : null,
+    preferred_fulfillment: meta.preferred_fulfillment === 'pickup' ? 'pickup' : 'delivery',
+    addresses: Array.isArray(meta.addresses) ? meta.addresses : [],
+  };
+
   req.supabaseAdmin = admin;
-  req.customer = customer as CustomerRecord;
+  req.customer = enriched;
   next();
 }

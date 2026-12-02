@@ -1,4 +1,6 @@
 import {
+  IconArrowDown,
+  IconArrowUp,
   IconBuildingStore,
   IconCheck,
   IconEdit,
@@ -33,6 +35,10 @@ import {
 } from '../../core/orderWorkflow';
 import { PRODUCT_LINES, type ProductLineKey } from '../../core/productLines';
 import { SERVICE_BILLING_BASES, SERVICE_CATEGORIES } from '../../core/productSpecs';
+import {
+  DEFAULT_SHOWCASE_CATEGORIES,
+  normalizeStoreCustomization,
+} from '../../core/storeCatalog';
 import type {
   BrandRecord,
   ItemCatalogRecord,
@@ -43,10 +49,12 @@ import type {
   StoreCouponRecord,
   StoreDeliveryTripRecord,
   StoreDeliveryZoneRecord,
+  StorefrontCustomizationRecord,
   StoreOrderRecord,
   StoreOrderStatus,
   StorePageRecord,
   StoreQuotationRequestRecord,
+  StoreShowcaseCategoryRecord,
 } from '../../types/decorbiz';
 
 type StoreAdminTab =
@@ -64,7 +72,7 @@ interface OnlineStoreAdminScreenProps {
 }
 
 export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminScreenProps) {
-  const { session, profile, business, isModuleEnabled, showToast, t } = useApp();
+  const { session, profile, business, isModuleEnabled, showToast, t, signedUrlCache, getSignedUrl } = useApp();
   const isOwner = profile?.role === 'owner';
   const canManageCatalog = ['owner', 'manager', 'storekeeper'].includes(profile?.role || '');
   const aiEnabled = isModuleEnabled('ai');
@@ -85,6 +93,12 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
   const [quotations, setQuotations] = useState<StoreQuotationRequestRecord[]>([]);
   const [qtNotesDrafts, setQtNotesDrafts] = useState<Record<string, string>>({});
   const [razorpayConfigured, setRazorpayConfigured] = useState(false);
+  const [itemImagesMap, setItemImagesMap] = useState<
+    Record<string, Array<{ file_id: string; is_primary: boolean; sort_order: number }>>
+  >({});
+  const [customization, setCustomization] = useState<StorefrontCustomizationRecord>(() =>
+    normalizeStoreCustomization({})
+  );
 
   // Filters
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderPipelineFilter>('all');
@@ -98,6 +112,9 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
   const [editSlug, setEditSlug] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [editPublished, setEditPublished] = useState(false);
+  const [editCatId, setEditCatId] = useState('');
+  const [editProductLine, setEditProductLine] = useState<ProductLineKey>('tiles_slabs');
+  const [editImages, setEditImages] = useState<UploadedImageItem[]>([]);
   const [savingAction, setSavingAction] = useState(false);
   const [aiDraftingKind, setAiDraftingKind] = useState<string | null>(null);
 
@@ -167,6 +184,22 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
   const [newPageTitle, setNewPageTitle] = useState('');
   const [newPageContent, setNewPageContent] = useState('');
 
+  // Storefront showcase category card form state
+  const [editingShowcaseId, setEditingShowcaseId] = useState<string | null>(null);
+  const [scTitle, setScTitle] = useState('');
+  const [scSubtitle, setScSubtitle] = useState('');
+  const [scLinkMode, setScLinkMode] = useState<'line' | 'category' | 'custom'>('line');
+  const [scProductLine, setScProductLine] = useState('tiles_slabs');
+  const [scCategoryId, setScCategoryId] = useState('');
+  const [scCtaLink, setScCtaLink] = useState('/catalogue');
+  const [scImages, setScImages] = useState<UploadedImageItem[]>([]);
+
+  // ERP product category (item_categories + image) form state
+  const [editingErpCatId, setEditingErpCatId] = useState<string | null>(null);
+  const [erpCatName, setErpCatName] = useState('');
+  const [erpCatDesc, setErpCatDesc] = useState('');
+  const [erpCatImages, setErpCatImages] = useState<UploadedImageItem[]>([]);
+
   const loadOverview = useCallback(async () => {
     if (!session?.access_token) return;
     setLoading(true);
@@ -186,6 +219,8 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
       setPages(data.pages || []);
       setReviews(data.reviews || []);
       setQuotations(data.quotations || []);
+      setItemImagesMap(data.itemImagesMap || {});
+      setCustomization(normalizeStoreCustomization(data.customization || {}));
       setRazorpayConfigured(Boolean(data.razorpayConfigured));
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to load Store inbox.', 'error');
@@ -214,6 +249,28 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
+
+  // Warm signed URLs for thumbnails in banners, showcase categories, ERP categories & catalog
+  useEffect(() => {
+    const fileIds = new Set<string>();
+    for (const b of banners) {
+      if (b.image_file_id) fileIds.add(b.image_file_id);
+    }
+    for (const sc of customization.custom_categories) {
+      if (sc.image_file_id) fileIds.add(sc.image_file_id);
+    }
+    for (const fid of Object.values(customization.category_images)) {
+      if (fid) fileIds.add(fid);
+    }
+    for (const it of items) {
+      if (it.primary_image_file_id) fileIds.add(it.primary_image_file_id);
+    }
+    for (const fid of fileIds) {
+      if (!signedUrlCache[fid]) {
+        void getSignedUrl(fid);
+      }
+    }
+  }, [banners, customization, items, signedUrlCache, getSignedUrl]);
 
   const handleAiStoreAssist = async (
     kind: 'item_listing' | 'banner' | 'page',
@@ -387,12 +444,15 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
           online_price: editPrice.trim() ? Number(editPrice) : null,
           online_slug: editSlug.trim() || null,
           online_description: editDesc.trim() || null,
+          category_id: editCatId || null,
+          ...(editingItem.item_type === 'goods' ? { product_line: editProductLine } : {}),
+          image_file_ids: editImages.map((img) => img.fileId),
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Could not save online details.');
       setEditingItem(null);
-      showToast('Online product details saved.', 'success');
+      showToast('Online product details & photos saved.', 'success');
       await loadOverview();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Save failed.', 'error');
@@ -635,6 +695,163 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
       await loadOverview();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to save page.', 'error');
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const handleSaveCustomization = async (
+    nextPartial?: Partial<StorefrontCustomizationRecord>,
+    successMsg = 'Storefront customization saved.'
+  ) => {
+    if (!session?.access_token) return;
+    const merged = { ...customization, ...(nextPartial || {}) };
+    setSavingAction(true);
+    try {
+      const res = await erpFetch('/api/erp/store-admin/customization', session.access_token, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(merged),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Failed to save customization.');
+      setCustomization(normalizeStoreCustomization(data.customization || merged));
+      showToast(successMsg, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Customization save failed.', 'error');
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const handleMoveBannerOrder = async (index: number, dir: -1 | 1) => {
+    if (!session?.access_token) return;
+    const targetIdx = index + dir;
+    if (targetIdx < 0 || targetIdx >= banners.length) return;
+    const current = banners[index];
+    const swap = banners[targetIdx];
+    setSavingAction(true);
+    try {
+      await Promise.all([
+        erpFetch(`/api/erp/store-admin/banners/${current.id}`, session.access_token, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sort_order: targetIdx }),
+        }),
+        erpFetch(`/api/erp/store-admin/banners/${swap.id}`, session.access_token, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sort_order: index }),
+        }),
+      ]);
+      await loadOverview();
+    } catch {
+      showToast('Could not reorder hero banner slides.', 'error');
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const resetShowcaseCategoryForm = () => {
+    setEditingShowcaseId(null);
+    setScTitle('');
+    setScSubtitle('');
+    setScLinkMode('line');
+    setScProductLine('tiles_slabs');
+    setScCategoryId('');
+    setScCtaLink('/catalogue');
+    setScImages([]);
+  };
+
+  const handleSaveShowcaseCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!scTitle.trim()) return;
+    const existing = customization.custom_categories;
+    const entry: StoreShowcaseCategoryRecord = {
+      id: editingShowcaseId || `sc-${Date.now().toString(36)}`,
+      title: scTitle.trim(),
+      subtitle: scSubtitle.trim(),
+      product_line: scLinkMode === 'line' ? scProductLine : 'all',
+      category_id: scLinkMode === 'category' && scCategoryId ? scCategoryId : null,
+      cta_link: scLinkMode === 'custom' && scCtaLink.trim() ? scCtaLink.trim() : null,
+      image_file_id: scImages[0]?.fileId || null,
+      sort_order: editingShowcaseId
+        ? existing.find((c) => c.id === editingShowcaseId)?.sort_order ?? existing.length
+        : existing.length,
+      is_active: editingShowcaseId
+        ? existing.find((c) => c.id === editingShowcaseId)?.is_active ?? true
+        : true,
+    };
+
+    const nextList = editingShowcaseId
+      ? existing.map((c) => (c.id === editingShowcaseId ? entry : c))
+      : [...existing, entry];
+
+    await handleSaveCustomization(
+      { custom_categories: nextList },
+      editingShowcaseId ? 'Showcase category card updated.' : 'Showcase category card added.'
+    );
+    resetShowcaseCategoryForm();
+  };
+
+  const handleMoveShowcaseCategory = async (index: number, dir: -1 | 1) => {
+    const targetIdx = index + dir;
+    if (targetIdx < 0 || targetIdx >= customization.custom_categories.length) return;
+    const list = [...customization.custom_categories];
+    const [picked] = list.splice(index, 1);
+    list.splice(targetIdx, 0, picked);
+    const reindexed = list.map((c, idx) => ({ ...c, sort_order: idx }));
+    await handleSaveCustomization({ custom_categories: reindexed }, 'Category card order updated.');
+  };
+
+  const handleSaveErpCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session?.access_token || !erpCatName.trim()) return;
+    setSavingAction(true);
+    try {
+      const payload = {
+        name: erpCatName.trim(),
+        description: erpCatDesc.trim() || null,
+        image_file_id: erpCatImages[0]?.fileId || null,
+      };
+      const res = await erpFetch(
+        editingErpCatId
+          ? `/api/erp/store-admin/categories/${editingErpCatId}`
+          : '/api/erp/store-admin/categories',
+        session.access_token,
+        {
+          method: editingErpCatId ? 'PATCH' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Could not save category.');
+      setEditingErpCatId(null);
+      setErpCatName('');
+      setErpCatDesc('');
+      setErpCatImages([]);
+      showToast(editingErpCatId ? 'Category updated.' : 'Category created.', 'success');
+      await loadOverview();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Category save failed.', 'error');
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const handleDeleteErpCategory = async (catId: string) => {
+    if (!session?.access_token) return;
+    setSavingAction(true);
+    try {
+      const res = await erpFetch(`/api/erp/store-admin/categories/${catId}`, session.access_token, {
+        method: 'DELETE',
+      });
+      if (!res.ok) throw new Error('Could not delete category.');
+      showToast('Category removed from storefront.', 'success');
+      await loadOverview();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Category removal failed.', 'error');
     } finally {
       setSavingAction(false);
     }
@@ -1206,12 +1423,31 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
                     it.online_price !== null && it.online_price !== undefined
                       ? Number(it.online_price)
                       : Number(it.selling_price);
+                  const thumbUrl = it.primary_image_file_id ? signedUrlCache[it.primary_image_file_id] : null;
+                  const galleryRows = itemImagesMap[it.id] || [];
                   return (
                   <tr key={it.id} className="hover:bg-[var(--surface-muted)]/40">
                     <td className="py-2.5 px-4">
-                      <div className="font-semibold">{it.name}</div>
-                      <div className="text-[11px] text-[var(--text-muted)]">
-                        {it.sku || it.product_line} {it.online_slug ? `· /product/${it.online_slug}` : ''}
+                      <div className="flex items-center gap-2.5">
+                        {thumbUrl ? (
+                          <img
+                            src={thumbUrl}
+                            alt={it.name}
+                            className="w-9 h-9 rounded-lg object-cover border border-[var(--border)] shrink-0"
+                          />
+                        ) : (
+                          <div className="w-9 h-9 rounded-lg bg-[var(--surface-muted)] border border-[var(--border)] flex items-center justify-center text-[var(--text-muted)] shrink-0">
+                            <IconPhoto size={14} />
+                          </div>
+                        )}
+                        <div>
+                          <div className="font-semibold">{it.name}</div>
+                          <div className="text-[11px] text-[var(--text-muted)]">
+                            {it.sku || it.product_line}
+                            {it.category_name ? ` · ${it.category_name}` : ''}
+                            {it.online_slug ? ` · /product/${it.online_slug}` : ''}
+                          </div>
+                        </div>
                       </div>
                     </td>
                     <td className="py-2.5 px-3 tabular-nums">
@@ -1256,6 +1492,27 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
                           setEditPrice(it.online_price !== null && it.online_price !== undefined ? String(it.online_price) : '');
                           setEditSlug(it.online_slug || '');
                           setEditDesc(it.online_description || it.description || '');
+                          setEditCatId(it.category_id || '');
+                          setEditProductLine(it.product_line || 'tiles_slabs');
+                          const existingImgs: UploadedImageItem[] =
+                            galleryRows.length > 0
+                              ? galleryRows.map((g, idx) => ({
+                                  fileId: g.file_id,
+                                  url: signedUrlCache[g.file_id] || '',
+                                  fileName: `Photo ${idx + 1}`,
+                                  isPrimary: g.is_primary,
+                                }))
+                              : it.primary_image_file_id
+                                ? [
+                                    {
+                                      fileId: it.primary_image_file_id,
+                                      url: signedUrlCache[it.primary_image_file_id] || '',
+                                      fileName: 'Primary photo',
+                                      isPrimary: true,
+                                    },
+                                  ]
+                                : [];
+                          setEditImages(existingImgs);
                         }}
                         className="text-[var(--primary-dark)] hover:underline font-medium"
                       >
@@ -1504,51 +1761,557 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
         </div>
       )}
 
-      {/* 6. Banners & Pages */}
+      {/* 6. Full Storefront Customisation Studio (Hero Slider, Category Cards, Categories, Banners & CMS Pages) */}
       {tab === 'content' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 text-xs">
-          <div className="space-y-4">
-            <form onSubmit={handleSaveBanner} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold">{editingBannerId ? 'Edit Hero Banner' : 'Hero Banners'}</h3>
-                <div className="flex items-center gap-2">
-                  {aiEnabled && (
+        <div className="space-y-6 text-xs">
+          {/* A. Hero Slider Behavior, Announcement Bar & Checkout Options */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSaveCustomization(undefined, 'Storefront layout & slider settings saved.');
+            }}
+            className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+              <div>
+                <h3 className="text-sm font-semibold">Storefront Customisation &amp; Hero Slider Options</h3>
+                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                  Control announcement ribbon, multi-banner carousel timing, category section headings, and payment options.
+                </p>
+              </div>
+              <button
+                type="submit"
+                disabled={savingAction}
+                className="h-9 px-4 rounded-lg bg-[var(--primary)] text-[var(--on-primary)] font-semibold inline-flex items-center gap-1.5"
+              >
+                <IconCheck size={14} stroke={2.5} />
+                <span>Save Storefront Settings</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="space-y-2.5">
+                <p className="font-semibold text-[var(--text)]">Hero Carousel Controls</p>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={customization.hero_autoplay}
+                    onChange={(e) =>
+                      setCustomization((prev) => ({ ...prev, hero_autoplay: e.target.checked }))
+                    }
+                    className="w-4 h-4 accent-[var(--primary-dark)]"
+                  />
+                  <span>Auto-slide multiple hero banners</span>
+                </label>
+                <div>
+                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Slide Interval</label>
+                  <select
+                    value={String(customization.hero_interval_ms)}
+                    onChange={(e) =>
+                      setCustomization((prev) => ({
+                        ...prev,
+                        hero_interval_ms: Number(e.target.value) || 5000,
+                      }))
+                    }
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                  >
+                    <option value="3000">3 seconds (Fast)</option>
+                    <option value="5000">5 seconds (Balanced)</option>
+                    <option value="7000">7 seconds (Relaxed)</option>
+                    <option value="10000">10 seconds (Slow)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Hero Eyebrow Label</label>
+                  <input
+                    type="text"
+                    value={customization.hero_eyebrow}
+                    onChange={(e) =>
+                      setCustomization((prev) => ({ ...prev, hero_eyebrow: e.target.value }))
+                    }
+                    placeholder="Showroom Direct · Live Inventory"
+                    className="w-full h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <p className="font-semibold text-[var(--text)]">Top Announcement Bar</p>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={customization.announcement_enabled}
+                    onChange={(e) =>
+                      setCustomization((prev) => ({ ...prev, announcement_enabled: e.target.checked }))
+                    }
+                    className="w-4 h-4 accent-[var(--primary-dark)]"
+                  />
+                  <span>Show slim promo strip above storefront header</span>
+                </label>
+                <div>
+                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Announcement Copy</label>
+                  <input
+                    type="text"
+                    maxLength={180}
+                    value={customization.announcement_text}
+                    onChange={(e) =>
+                      setCustomization((prev) => ({ ...prev, announcement_text: e.target.value }))
+                    }
+                    placeholder="Free showroom pickup & same-day dispatch on in-stock tiles."
+                    className="w-full h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-4 pt-1">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={customization.cod_enabled}
+                      onChange={(e) =>
+                        setCustomization((prev) => ({ ...prev, cod_enabled: e.target.checked }))
+                      }
+                      className="w-4 h-4 accent-[var(--primary-dark)]"
+                    />
+                    <span>Enable Cash on Delivery</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={customization.pickup_enabled}
+                      onChange={(e) =>
+                        setCustomization((prev) => ({ ...prev, pickup_enabled: e.target.checked }))
+                      }
+                      className="w-4 h-4 accent-[var(--primary-dark)]"
+                    />
+                    <span>Enable Shop Pickup</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <p className="font-semibold text-[var(--text)]">Collections Section Copy</p>
+                <div>
+                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Section Title</label>
+                  <input
+                    type="text"
+                    value={customization.category_section_title}
+                    onChange={(e) =>
+                      setCustomization((prev) => ({ ...prev, category_section_title: e.target.value }))
+                    }
+                    placeholder="Curated Collections"
+                    className="w-full h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-[var(--text-muted)] mb-1">Section Subtitle (optional)</label>
+                  <input
+                    type="text"
+                    value={customization.category_section_subtitle}
+                    onChange={(e) =>
+                      setCustomization((prev) => ({ ...prev, category_section_subtitle: e.target.value }))
+                    }
+                    placeholder="Architectural slabs, rimless sanitaryware & solid brass fittings"
+                    className="w-full h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                  />
+                </div>
+              </div>
+            </div>
+          </form>
+
+          {/* B. Hero Banner Slides & Home Category Showcase Cards */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="space-y-4">
+              <form onSubmit={handleSaveBanner} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold">
+                    {editingBannerId ? 'Edit Hero Slide' : 'Hero Banner Slides (Multi-Banner Carousel)'}
+                  </h3>
+                  <div className="flex items-center gap-2">
+                    {aiEnabled && (
+                      <button
+                        type="button"
+                        disabled={aiDraftingKind === 'banner'}
+                        onClick={() =>
+                          void handleAiStoreAssist(
+                            'banner',
+                            { prompt: newBannerTitle || 'Tiles and sanitaryware showroom seasonal showcase' },
+                            (d) => {
+                              if (d.title) setNewBannerTitle(String(d.title));
+                              if (d.subtitle) setNewBannerSub(String(d.subtitle));
+                              if (d.cta_label) setNewBannerCtaLabel(String(d.cta_label));
+                              if (d.cta_link) setNewBannerCtaLink(String(d.cta_link));
+                            }
+                          )
+                        }
+                        className="text-[11px] font-semibold text-[var(--primary-dark)] inline-flex items-center gap-1 hover:underline"
+                      >
+                        {aiDraftingKind === 'banner' ? (
+                          <IconLoader2 size={12} className="animate-spin" />
+                        ) : (
+                          <IconSparkles size={12} stroke={2} />
+                        )}
+                        <span>AI Draft Slide</span>
+                      </button>
+                    )}
+                    {editingBannerId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingBannerId(null);
+                          setNewBannerTitle('');
+                          setNewBannerSub('');
+                          setNewBannerCtaLabel('');
+                          setNewBannerCtaLink('/catalogue');
+                          setNewBannerSortOrder('0');
+                          setNewBannerImages([]);
+                        }}
+                        className="text-[var(--text-muted)] underline"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input type="text" required value={newBannerTitle} onChange={(e) => setNewBannerTitle(e.target.value)} placeholder="Slide Headline" className="w-full h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]" />
+                <input type="text" value={newBannerSub} onChange={(e) => setNewBannerSub(e.target.value)} placeholder="Subtitle" className="w-full h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]" />
+                <div className="grid grid-cols-3 gap-2">
+                  <input type="text" value={newBannerCtaLabel} onChange={(e) => setNewBannerCtaLabel(e.target.value)} placeholder="CTA Label (Explore)" className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]" />
+                  <input type="text" value={newBannerCtaLink} onChange={(e) => setNewBannerCtaLink(e.target.value)} placeholder="CTA Link (/catalogue)" className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]" />
+                  <input type="number" min={0} value={newBannerSortOrder} onChange={(e) => setNewBannerSortOrder(e.target.value)} placeholder="Sort Order" className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] tabular-nums" />
+                </div>
+                <ImageUpload
+                  label="Hero Slide Image (wide aspect recommended)"
+                  purpose="store_banner"
+                  value={newBannerImages}
+                  onChange={setNewBannerImages}
+                  entityType="store_banner"
+                  deferDelete
+                  helperText="Active slides automatically rotate in the storefront hero slider."
+                />
+                <button type="submit" disabled={savingAction} className="h-9 px-4 rounded-lg bg-[var(--primary)] text-[var(--on-primary)] font-semibold">
+                  {editingBannerId ? 'Update Slide' : 'Add Hero Slide'}
+                </button>
+              </form>
+
+              {banners.map((b, idx) => {
+                const previewUrl = b.image_file_id ? signedUrlCache[b.image_file_id] : null;
+                return (
+                  <div key={b.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      {previewUrl ? (
+                        <img src={previewUrl} alt={b.title} className="w-16 h-11 rounded-lg object-cover border border-[var(--border)] shrink-0" />
+                      ) : (
+                        <div className="w-16 h-11 rounded-lg bg-[var(--surface-muted)] border border-[var(--border)] flex items-center justify-center text-[var(--text-muted)] shrink-0">
+                          <IconPhoto size={16} />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-semibold truncate">{b.title}</p>
+                        <p className="text-[var(--text-muted)] truncate">{b.subtitle}</p>
+                        <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                          Slide #{idx + 1} (order {b.sort_order}){b.cta_label ? ` · ${b.cta_label} (${b.cta_link || '/catalogue'})` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={idx === 0 || savingAction}
+                        onClick={() => void handleMoveBannerOrder(idx, -1)}
+                        className="p-1.5 rounded border border-[var(--border)] disabled:opacity-35"
+                        aria-label="Move slide up"
+                      >
+                        <IconArrowUp size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === banners.length - 1 || savingAction}
+                        onClick={() => void handleMoveBannerOrder(idx, 1)}
+                        className="p-1.5 rounded border border-[var(--border)] disabled:opacity-35"
+                        aria-label="Move slide down"
+                      >
+                        <IconArrowDown size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleBannerActive(b)}
+                        className={`h-7 px-2 rounded-md font-semibold ${
+                          b.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-[var(--surface-muted)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {b.is_active ? 'Active' : 'Hidden'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingBannerId(b.id);
+                          setNewBannerTitle(b.title);
+                          setNewBannerSub(b.subtitle || '');
+                          setNewBannerCtaLabel(b.cta_label || '');
+                          setNewBannerCtaLink(b.cta_link || '/catalogue');
+                          setNewBannerSortOrder(String(b.sort_order ?? 0));
+                          setNewBannerImages(
+                            b.image_file_id
+                              ? [{ fileId: b.image_file_id, url: signedUrlCache[b.image_file_id] || '', fileName: 'Banner image', isPrimary: true }]
+                              : []
+                          );
+                        }}
+                        className="p-1.5 text-[var(--primary-dark)]"
+                        aria-label="Edit banner"
+                      >
+                        <IconEdit size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!session?.access_token) return;
+                          await erpFetch(`/api/erp/store-admin/banners/${b.id}`, session.access_token, { method: 'DELETE' });
+                          await loadOverview();
+                        }}
+                        className="text-red-600 p-1.5"
+                        aria-label="Delete banner"
+                      >
+                        <IconTrash size={15} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* C. Home Showcase Category Cards (Bento Grid Customizer) */}
+            <div className="space-y-4">
+              <form onSubmit={handleSaveShowcaseCategory} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold">
+                    {editingShowcaseId ? 'Edit Showcase Category Card' : 'Home Showcase Category Cards'}
+                  </h3>
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      disabled={aiDraftingKind === 'banner'}
                       onClick={() =>
-                        void handleAiStoreAssist(
-                          'banner',
-                          { prompt: newBannerTitle || 'Tiles and sanitaryware showroom seasonal showcase' },
-                          (d) => {
-                            if (d.title) setNewBannerTitle(String(d.title));
-                            if (d.subtitle) setNewBannerSub(String(d.subtitle));
-                            if (d.cta_label) setNewBannerCtaLabel(String(d.cta_label));
-                            if (d.cta_link) setNewBannerCtaLink(String(d.cta_link));
-                          }
+                        void handleSaveCustomization(
+                          { custom_categories: DEFAULT_SHOWCASE_CATEGORIES },
+                          'Reset showcase category cards to default 3 collections.'
                         )
                       }
-                      className="text-[11px] font-semibold text-[var(--primary-dark)] inline-flex items-center gap-1 hover:underline"
+                      className="text-[11px] text-[var(--text-muted)] hover:underline"
                     >
-                      {aiDraftingKind === 'banner' ? (
-                        <IconLoader2 size={12} className="animate-spin" />
-                      ) : (
-                        <IconSparkles size={12} stroke={2} />
-                      )}
-                      <span>AI Draft Banner</span>
+                      Reset Defaults
                     </button>
+                    {editingShowcaseId && (
+                      <button
+                        type="button"
+                        onClick={resetShowcaseCategoryForm}
+                        className="text-[11px] text-[var(--primary-dark)] underline"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={scTitle}
+                    onChange={(e) => setScTitle(e.target.value)}
+                    placeholder="Card Title (e.g. Marble & Porcelain Slabs)"
+                    className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                  />
+                  <input
+                    type="text"
+                    value={scSubtitle}
+                    onChange={(e) => setScSubtitle(e.target.value)}
+                    placeholder="Short Subtitle"
+                    className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <select
+                    value={scLinkMode}
+                    onChange={(e) => setScLinkMode(e.target.value as 'line' | 'category' | 'custom')}
+                    className="h-9 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                  >
+                    <option value="line">Filter by Product Line</option>
+                    <option value="category">Filter by ERP Category</option>
+                    <option value="custom">Custom Storefront Path</option>
+                  </select>
+
+                  {scLinkMode === 'line' ? (
+                    <select
+                      value={scProductLine}
+                      onChange={(e) => setScProductLine(e.target.value)}
+                      className="h-9 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                    >
+                      {PRODUCT_LINES.map((pl) => (
+                        <option key={pl.key} value={pl.key}>
+                          {pl.shortLabelEn}
+                        </option>
+                      ))}
+                      <option value="bathware">Bathware &amp; Faucets</option>
+                    </select>
+                  ) : scLinkMode === 'category' ? (
+                    <select
+                      value={scCategoryId}
+                      onChange={(e) => setScCategoryId(e.target.value)}
+                      className="h-9 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                    >
+                      <option value="">Choose Category...</option>
+                      {categories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={scCtaLink}
+                      onChange={(e) => setScCtaLink(e.target.value)}
+                      placeholder="/catalogue?q=marble"
+                      className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-mono"
+                    />
                   )}
-                  {editingBannerId && (
+                </div>
+
+                <ImageUpload
+                  label="Category Card Photo (optional)"
+                  purpose="store_category"
+                  entityType="store_category"
+                  deferDelete
+                  value={scImages}
+                  onChange={setScImages}
+                  helperText="Replaces the default collection photo on the home showcase grid."
+                />
+
+                <button type="submit" disabled={savingAction} className="h-9 px-4 rounded-lg bg-[var(--primary)] text-[var(--on-primary)] font-semibold">
+                  {editingShowcaseId ? 'Update Category Card' : 'Add Category Card'}
+                </button>
+              </form>
+
+              {customization.custom_categories.map((sc, idx) => {
+                const imgUrl = sc.image_file_id ? signedUrlCache[sc.image_file_id] : null;
+                const matchedCatName = sc.category_id
+                  ? categories.find((c) => c.id === sc.category_id)?.name
+                  : null;
+                return (
+                  <div key={sc.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      {imgUrl ? (
+                        <img src={imgUrl} alt={sc.title} className="w-12 h-10 rounded-lg object-cover border border-[var(--border)] shrink-0" />
+                      ) : (
+                        <div className="w-12 h-10 rounded-lg bg-[var(--surface-muted)] border border-[var(--border)] flex items-center justify-center text-[var(--text-muted)] shrink-0">
+                          <IconPhoto size={15} />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-semibold truncate">{sc.title}</p>
+                        <p className="text-[var(--text-muted)] truncate">{sc.subtitle || 'No subtitle'}</p>
+                        <p className="text-[11px] text-[var(--text-muted)]">
+                          {matchedCatName
+                            ? `Category: ${matchedCatName}`
+                            : sc.cta_link
+                              ? `Link: ${sc.cta_link}`
+                              : `Line: ${sc.product_line}`}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={idx === 0 || savingAction}
+                        onClick={() => void handleMoveShowcaseCategory(idx, -1)}
+                        className="p-1.5 rounded border border-[var(--border)] disabled:opacity-35"
+                        aria-label="Move category card up"
+                      >
+                        <IconArrowUp size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === customization.custom_categories.length - 1 || savingAction}
+                        onClick={() => void handleMoveShowcaseCategory(idx, 1)}
+                        className="p-1.5 rounded border border-[var(--border)] disabled:opacity-35"
+                        aria-label="Move category card down"
+                      >
+                        <IconArrowDown size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextList = customization.custom_categories.map((c) =>
+                            c.id === sc.id ? { ...c, is_active: !c.is_active } : c
+                          );
+                          void handleSaveCustomization({ custom_categories: nextList });
+                        }}
+                        className={`h-7 px-2 rounded-md font-semibold ${
+                          sc.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-[var(--surface-muted)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {sc.is_active ? 'Active' : 'Hidden'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingShowcaseId(sc.id);
+                          setScTitle(sc.title);
+                          setScSubtitle(sc.subtitle);
+                          if (sc.cta_link) {
+                            setScLinkMode('custom');
+                            setScCtaLink(sc.cta_link);
+                          } else if (sc.category_id) {
+                            setScLinkMode('category');
+                            setScCategoryId(sc.category_id);
+                          } else {
+                            setScLinkMode('line');
+                            setScProductLine(sc.product_line || 'tiles_slabs');
+                          }
+                          setScImages(
+                            sc.image_file_id
+                              ? [{ fileId: sc.image_file_id, url: signedUrlCache[sc.image_file_id] || '', fileName: 'Category image', isPrimary: true }]
+                              : []
+                          );
+                        }}
+                        className="p-1.5 text-[var(--primary-dark)]"
+                        aria-label="Edit showcase category"
+                      >
+                        <IconEdit size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextList = customization.custom_categories.filter((c) => c.id !== sc.id);
+                          void handleSaveCustomization({ custom_categories: nextList }, 'Showcase category card removed.');
+                        }}
+                        className="text-red-600 p-1.5"
+                        aria-label="Delete showcase category"
+                      >
+                        <IconTrash size={15} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* D. ERP Product Categories & CMS Info Pages */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="space-y-4">
+              <form onSubmit={handleSaveErpCategory} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold">
+                    {editingErpCatId ? 'Edit Product Category' : 'Product Categories & Thumbnails'}
+                  </h3>
+                  {editingErpCatId && (
                     <button
                       type="button"
                       onClick={() => {
-                        setEditingBannerId(null);
-                        setNewBannerTitle('');
-                        setNewBannerSub('');
-                        setNewBannerCtaLabel('');
-                        setNewBannerCtaLink('/catalogue');
-                        setNewBannerSortOrder('0');
-                        setNewBannerImages([]);
+                        setEditingErpCatId(null);
+                        setErpCatName('');
+                        setErpCatDesc('');
+                        setErpCatImages([]);
                       }}
                       className="text-[var(--text-muted)] underline"
                     >
@@ -1556,152 +2319,153 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
                     </button>
                   )}
                 </div>
-              </div>
-              <input type="text" required value={newBannerTitle} onChange={(e) => setNewBannerTitle(e.target.value)} placeholder="Banner Headline" className="w-full h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]" />
-              <input type="text" value={newBannerSub} onChange={(e) => setNewBannerSub(e.target.value)} placeholder="Subtitle" className="w-full h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]" />
-              <div className="grid grid-cols-3 gap-2">
-                <input type="text" value={newBannerCtaLabel} onChange={(e) => setNewBannerCtaLabel(e.target.value)} placeholder="CTA Label (Explore)" className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]" />
-                <input type="text" value={newBannerCtaLink} onChange={(e) => setNewBannerCtaLink(e.target.value)} placeholder="CTA Link (/catalogue)" className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]" />
-                <input type="number" min={0} value={newBannerSortOrder} onChange={(e) => setNewBannerSortOrder(e.target.value)} placeholder="Sort Order" className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] tabular-nums" />
-              </div>
-              <ImageUpload
-                label="Banner Hero Image (optional)"
-                purpose="store_banner"
-                value={newBannerImages}
-                onChange={setNewBannerImages}
-                entityType="store_banner"
-                deferDelete
-                helperText="Displayed cleanly on the storefront hero showcase."
-              />
-              <button type="submit" disabled={savingAction} className="h-9 px-4 rounded-lg bg-[var(--primary)] text-[var(--on-primary)] font-semibold">
-                {editingBannerId ? 'Update Banner' : 'Add Banner'}
-              </button>
-            </form>
-            {banners.map((b) => (
-              <div key={b.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 flex items-center justify-between gap-2">
-                <div>
-                  <p className="font-semibold">{b.title}</p>
-                  <p className="text-[var(--text-muted)]">{b.subtitle}</p>
-                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                    Order #{b.sort_order}{b.cta_label ? ` · ${b.cta_label} (${b.cta_link || '/catalogue'})` : ''}
-                    {b.image_file_id ? ' · Image attached' : ''}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleBannerActive(b)}
-                    className={`h-7 px-2.5 rounded-md font-semibold ${
-                      b.is_active ? 'bg-emerald-100 text-emerald-800' : 'bg-[var(--surface-muted)] text-[var(--text-muted)]'
-                    }`}
-                  >
-                    {b.is_active ? 'Active' : 'Hidden'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingBannerId(b.id);
-                      setNewBannerTitle(b.title);
-                      setNewBannerSub(b.subtitle || '');
-                      setNewBannerCtaLabel(b.cta_label || '');
-                      setNewBannerCtaLink(b.cta_link || '/catalogue');
-                      setNewBannerSortOrder(String(b.sort_order ?? 0));
-                      setNewBannerImages(
-                        b.image_file_id
-                          ? [{ fileId: b.image_file_id, url: '', fileName: 'Banner image', isPrimary: true }]
-                          : []
-                      );
-                    }}
-                    className="p-1.5 text-[var(--primary-dark)]"
-                    aria-label="Edit banner"
-                  >
-                    <IconEdit size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (!session?.access_token) return;
-                      await erpFetch(`/api/erp/store-admin/banners/${b.id}`, session.access_token, { method: 'DELETE' });
-                      await loadOverview();
-                    }}
-                    className="text-red-600 p-1.5"
-                    aria-label="Delete banner"
-                  >
-                    <IconTrash size={15} />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+                <input
+                  type="text"
+                  required
+                  value={erpCatName}
+                  onChange={(e) => setErpCatName(e.target.value)}
+                  placeholder="Category Name (e.g. Italian Porcelain Slabs)"
+                  className="w-full h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                />
+                <input
+                  type="text"
+                  value={erpCatDesc}
+                  onChange={(e) => setErpCatDesc(e.target.value)}
+                  placeholder="Category description (optional)"
+                  className="w-full h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                />
+                <ImageUpload
+                  label="Category Thumbnail Image (optional)"
+                  purpose="store_category"
+                  entityType="store_category"
+                  deferDelete
+                  value={erpCatImages}
+                  onChange={setErpCatImages}
+                />
+                <button type="submit" disabled={savingAction} className="h-9 px-4 rounded-lg bg-[var(--primary)] text-[var(--on-primary)] font-semibold">
+                  {editingErpCatId ? 'Update Category' : 'Add Product Category'}
+                </button>
+              </form>
 
-          <div className="space-y-4">
-            <form onSubmit={handleSavePage} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold inline-flex items-center gap-1.5"><IconFileText size={15} /><span>Storefront CMS Pages</span></h3>
-                {aiEnabled && (
-                  <button
-                    type="button"
-                    disabled={aiDraftingKind === 'page'}
-                    onClick={() =>
-                      void handleAiStoreAssist(
-                        'page',
-                        { prompt: newPageTitle || newPageSlug || 'Showroom About Us, Delivery & Return Policy' },
-                        (d) => {
-                          if (d.slug && !newPageSlug.trim()) setNewPageSlug(String(d.slug));
-                          if (d.title) setNewPageTitle(String(d.title));
-                          if (d.content) setNewPageContent(String(d.content));
-                        }
-                      )
-                    }
-                    className="text-[11px] font-semibold text-[var(--primary-dark)] inline-flex items-center gap-1 hover:underline"
-                  >
-                    {aiDraftingKind === 'page' ? (
-                      <IconLoader2 size={12} className="animate-spin" />
-                    ) : (
-                      <IconSparkles size={12} stroke={2} />
-                    )}
-                    <span>AI Draft Page</span>
-                  </button>
-                )}
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <input type="text" required value={newPageSlug} onChange={(e) => setNewPageSlug(e.target.value)} placeholder="Slug (about-us)" className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-mono" />
-                <input type="text" required value={newPageTitle} onChange={(e) => setNewPageTitle(e.target.value)} placeholder="Page Title" className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]" />
-              </div>
-              <textarea rows={3} required value={newPageContent} onChange={(e) => setNewPageContent(e.target.value)} placeholder="Page body content..." className="w-full p-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]" />
-              <button type="submit" disabled={savingAction} className="h-9 px-4 rounded-lg bg-[var(--primary)] text-[var(--on-primary)] font-semibold">Publish / Update Page</button>
-            </form>
-            {pages.map((p) => (
-              <div key={p.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 flex items-center justify-between gap-2">
-                <div><p className="font-semibold">{p.title}</p><p className="font-mono text-[11px] text-[var(--text-muted)]">/page/{p.slug}</p></div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNewPageSlug(p.slug);
-                      setNewPageTitle(p.title);
-                      setNewPageContent(p.content);
-                    }}
-                    className="p-1.5 text-[var(--primary-dark)]"
-                    aria-label="Edit page"
-                  >
-                    <IconEdit size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (!session?.access_token) return;
-                      await erpFetch(`/api/erp/store-admin/pages/${p.id}`, session.access_token, { method: 'DELETE' });
-                      await loadOverview();
-                    }}
-                    className="text-red-600 p-1.5"
-                    aria-label="Delete page"
-                  >
-                    <IconTrash size={15} />
-                  </button>
+              {categories.map((cat) => {
+                const catFileId = customization.category_images[cat.id];
+                const thumb = catFileId ? signedUrlCache[catFileId] : null;
+                return (
+                  <div key={cat.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-3 min-w-0">
+                      {thumb ? (
+                        <img src={thumb} alt={cat.name} className="w-10 h-10 rounded-lg object-cover border border-[var(--border)] shrink-0" />
+                      ) : (
+                        <div className="w-10 h-10 rounded-lg bg-[var(--surface-muted)] border border-[var(--border)] flex items-center justify-center text-[var(--text-muted)] shrink-0">
+                          <IconTag size={14} />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="font-semibold truncate">{cat.name}</p>
+                        {cat.description && <p className="text-[11px] text-[var(--text-muted)] truncate">{cat.description}</p>}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingErpCatId(cat.id);
+                          setErpCatName(cat.name);
+                          setErpCatDesc(cat.description || '');
+                          setErpCatImages(
+                            catFileId
+                              ? [{ fileId: catFileId, url: signedUrlCache[catFileId] || '', fileName: cat.name, isPrimary: true }]
+                              : []
+                          );
+                        }}
+                        className="p-1.5 text-[var(--primary-dark)]"
+                        aria-label={`Edit category ${cat.name}`}
+                      >
+                        <IconEdit size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteErpCategory(cat.id)}
+                        className="text-red-600 p-1.5"
+                        aria-label={`Delete category ${cat.name}`}
+                      >
+                        <IconTrash size={15} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="space-y-4">
+              <form onSubmit={handleSavePage} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold inline-flex items-center gap-1.5"><IconFileText size={15} /><span>Storefront CMS Pages</span></h3>
+                  {aiEnabled && (
+                    <button
+                      type="button"
+                      disabled={aiDraftingKind === 'page'}
+                      onClick={() =>
+                        void handleAiStoreAssist(
+                          'page',
+                          { prompt: newPageTitle || newPageSlug || 'Showroom About Us, Delivery & Return Policy' },
+                          (d) => {
+                            if (d.slug && !newPageSlug.trim()) setNewPageSlug(String(d.slug));
+                            if (d.title) setNewPageTitle(String(d.title));
+                            if (d.content) setNewPageContent(String(d.content));
+                          }
+                        )
+                      }
+                      className="text-[11px] font-semibold text-[var(--primary-dark)] inline-flex items-center gap-1 hover:underline"
+                    >
+                      {aiDraftingKind === 'page' ? (
+                        <IconLoader2 size={12} className="animate-spin" />
+                      ) : (
+                        <IconSparkles size={12} stroke={2} />
+                      )}
+                      <span>AI Draft Page</span>
+                    </button>
+                  )}
                 </div>
-              </div>
-            ))}
+                <div className="grid grid-cols-2 gap-2">
+                  <input type="text" required value={newPageSlug} onChange={(e) => setNewPageSlug(e.target.value)} placeholder="Slug (about-us)" className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-mono" />
+                  <input type="text" required value={newPageTitle} onChange={(e) => setNewPageTitle(e.target.value)} placeholder="Page Title" className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]" />
+                </div>
+                <textarea rows={3} required value={newPageContent} onChange={(e) => setNewPageContent(e.target.value)} placeholder="Page body content..." className="w-full p-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]" />
+                <button type="submit" disabled={savingAction} className="h-9 px-4 rounded-lg bg-[var(--primary)] text-[var(--on-primary)] font-semibold">Publish / Update Page</button>
+              </form>
+              {pages.map((p) => (
+                <div key={p.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3.5 flex items-center justify-between gap-2">
+                  <div><p className="font-semibold">{p.title}</p><p className="font-mono text-[11px] text-[var(--text-muted)]">/page/{p.slug}</p></div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewPageSlug(p.slug);
+                        setNewPageTitle(p.title);
+                        setNewPageContent(p.content);
+                      }}
+                      className="p-1.5 text-[var(--primary-dark)]"
+                      aria-label="Edit page"
+                    >
+                      <IconEdit size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!session?.access_token) return;
+                        await erpFetch(`/api/erp/store-admin/pages/${p.id}`, session.access_token, { method: 'DELETE' });
+                        await loadOverview();
+                      }}
+                      className="text-red-600 p-1.5"
+                      aria-label="Delete page"
+                    >
+                      <IconTrash size={15} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}
@@ -2231,10 +2995,14 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
 
       {/* Edit Item Online Listing Modal */}
       {editingItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setEditingItem(null)}
+        >
           <form
             onSubmit={handleSaveItemDetails}
-            className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4 text-xs"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4 text-xs"
           >
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-base font-semibold">Online Listing: {editingItem.name}</h3>
@@ -2275,6 +3043,39 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
               />
               <span>Publish item on retail storefront</span>
             </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-medium mb-1">Product Category</label>
+                <select
+                  value={editCatId}
+                  onChange={(e) => setEditCatId(e.target.value)}
+                  className="w-full h-9 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                >
+                  <option value="">Uncategorized</option>
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {editingItem.item_type === 'goods' && (
+                <div>
+                  <label className="block font-medium mb-1">Product Line</label>
+                  <select
+                    value={editProductLine}
+                    onChange={(e) => setEditProductLine(e.target.value as ProductLineKey)}
+                    className="w-full h-9 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                  >
+                    {PRODUCT_LINES.map((pl) => (
+                      <option key={pl.key} value={pl.key}>
+                        {pl.shortLabelEn}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
             <div>
               <div className="flex items-center justify-between gap-2 mb-1">
                 <label className="font-medium">
@@ -2314,12 +3115,24 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
             <div>
               <label className="block font-medium mb-1">Online Storefront Description</label>
               <textarea
-                rows={4}
+                rows={3}
                 value={editDesc}
                 onChange={(e) => setEditDesc(e.target.value)}
                 className="w-full p-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
               />
             </div>
+            <ImageUpload
+              label="Product Photos (first photo is primary)"
+              purpose="item_image"
+              entityType="item"
+              entityId={editingItem.id}
+              multiple
+              maxFiles={6}
+              deferDelete
+              value={editImages}
+              onChange={setEditImages}
+              helperText="Upload, add, or remove product photos displayed on the e-commerce storefront."
+            />
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setEditingItem(null)} className="h-9 px-4 rounded-lg border border-[var(--border)]">
                 Cancel

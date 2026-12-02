@@ -20,6 +20,10 @@ import {
   isValidOrderTransition,
   VALID_ORDER_STATUSES,
 } from '../../core/orderWorkflow.ts';
+import {
+  normalizeStoreCustomization,
+  resolveSafeStorePath,
+} from '../../core/storeCatalog.ts';
 import type { StoreOrderStatus } from '../../types/decorbiz.ts';
 
 function asyncHandler<TReq extends Request = AuthenticatedRequest>(
@@ -170,6 +174,8 @@ export function registerStoreAdminRoutes(app: Express): void {
     const userClient = createUserScopedClient(req.headers.authorization!);
     try {
       const [
+        razorpaySlot,
+        { data: onlineStoreSlot },
         { data: items, error: itemsErr },
         { data: orders, error: ordersErr },
         { data: trips },
@@ -182,8 +188,19 @@ export function registerStoreAdminRoutes(app: Express): void {
         { data: categories },
         { data: brands },
         { data: units },
-        razorpaySlot,
+        { data: itemImages },
       ] = await Promise.all([
+        (async () => {
+          const enabled = await isModuleEnabledServer('online_payments');
+          if (!enabled) return null;
+          const { data } = await admin
+            .from('integration_settings')
+            .select('enabled, config_public, has_secret')
+            .eq('integration_key', 'online_payments')
+            .maybeSingle();
+          return data;
+        })(),
+        admin.from('integration_settings').select('enabled, config_public').eq('integration_key', 'online_store').maybeSingle(),
         userClient.from('item_catalog_view').select('*').eq('is_active', true).order('name'),
         admin.from('store_orders').select('*, store_order_lines(*)').order('created_at', { ascending: false }).limit(200),
         admin.from('store_delivery_trips').select('*').order('trip_date', { ascending: false }).limit(100),
@@ -196,16 +213,7 @@ export function registerStoreAdminRoutes(app: Express): void {
         admin.from('item_categories').select('*').eq('is_active', true).order('name'),
         admin.from('brands').select('*').eq('is_active', true).order('name'),
         admin.from('item_units').select('*').eq('is_active', true).order('is_system', { ascending: false }).order('code'),
-        (async () => {
-          const enabled = await isModuleEnabledServer('online_payments');
-          if (!enabled) return null;
-          const { data } = await admin
-            .from('integration_settings')
-            .select('enabled, config_public, has_secret')
-            .eq('integration_key', 'online_payments')
-            .maybeSingle();
-          return data;
-        })(),
+        admin.from('item_images').select('item_id, file_id, is_primary, sort_order').order('is_primary', { ascending: false }).order('sort_order', { ascending: true }),
       ]);
 
       if (itemsErr) throw itemsErr;
@@ -213,6 +221,20 @@ export function registerStoreAdminRoutes(app: Express): void {
 
       const tripMap = new Map((trips || []).map((t) => [t.id, t]));
       const itemNameMap = new Map((items || []).map((i) => [i.id, i.name]));
+      const itemImagesMap: Record<string, Array<{ file_id: string; is_primary: boolean; sort_order: number }>> = {};
+      for (const img of itemImages || []) {
+        const key = String(img.item_id);
+        if (!itemImagesMap[key]) itemImagesMap[key] = [];
+        itemImagesMap[key].push({
+          file_id: String(img.file_id),
+          is_primary: Boolean(img.is_primary),
+          sort_order: Number(img.sort_order ?? 0),
+        });
+      }
+
+      const customization = normalizeStoreCustomization(
+        (onlineStoreSlot?.config_public || {}) as Record<string, unknown>
+      );
 
       const mappedOrders = (orders || []).map((o) => {
         const rec = o as Record<string, unknown>;
@@ -242,6 +264,8 @@ export function registerStoreAdminRoutes(app: Express): void {
         categories: categories || [],
         brands: brands || [],
         units: units || [],
+        itemImagesMap,
+        customization,
         razorpayConfigured: Boolean((razorpaySlot as { enabled?: boolean; has_secret?: boolean } | null)?.enabled && (razorpaySlot as { enabled?: boolean; has_secret?: boolean } | null)?.has_secret),
       });
     } catch (err) {
@@ -412,7 +436,7 @@ export function registerStoreAdminRoutes(app: Express): void {
     }
   }));
 
-  // Publish / Unpublish Item + Online Price, Slug, Description
+  // Publish / Unpublish Item + Online Price, Slug, Description, Category & Gallery Images
   app.patch('/api/store-admin/items/:id', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     if (!['owner', 'manager', 'storekeeper'].includes(req.staffUser!.role)) {
       res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can update online listings.' });
@@ -436,7 +460,7 @@ export function registerStoreAdminRoutes(app: Express): void {
     const admin = req.supabaseAdmin!;
     const { data: existingItem } = await admin
       .from('items')
-      .select('id, name')
+      .select('id, name, category_id, product_line, primary_image_file_id')
       .eq('id', parsedId.data)
       .maybeSingle();
     if (!existingItem) {
@@ -455,16 +479,70 @@ export function registerStoreAdminRoutes(app: Express): void {
         ? req.body.online_description.trim() || null
         : null;
 
+    const updateFields: Record<string, unknown> = {
+      is_published_online: isPublished,
+      online_price: onlinePrice,
+      online_slug: onlineSlug,
+      online_description: onlineDescription,
+    };
+
+    if (req.body?.category_id !== undefined) {
+      if (req.body.category_id === null || req.body.category_id === '') {
+        updateFields.category_id = null;
+      } else {
+        const parsedCat = UUID_SCHEMA.safeParse(req.body.category_id);
+        if (!parsedCat.success) {
+          res.status(400).json({ error: 'Valid category ID is required.' });
+          return;
+        }
+        updateFields.category_id = parsedCat.data;
+      }
+    }
+
+    if (req.body?.product_line !== undefined) {
+      const pl = String(req.body.product_line || '');
+      if (!isValidProductLine(pl)) {
+        res.status(400).json({ error: 'Invalid product line.' });
+        return;
+      }
+      updateFields.product_line = pl;
+    }
+
+    if (Array.isArray(req.body?.image_file_ids)) {
+      const validIds: string[] = [];
+      const seen = new Set<string>();
+      for (const rawFid of req.body.image_file_ids.slice(0, 8)) {
+        const p = UUID_SCHEMA.safeParse(rawFid);
+        if (p.success && !seen.has(p.data)) {
+          seen.add(p.data);
+          validIds.push(p.data);
+        }
+      }
+
+      // Reconcile item_images rows cleanly
+      await admin.from('item_images').delete().eq('item_id', parsedId.data);
+      if (validIds.length > 0) {
+        const { error: imgInsErr } = await admin.from('item_images').insert(
+          validIds.map((fid, idx) => ({
+            item_id: parsedId.data,
+            file_id: fid,
+            sort_order: idx,
+            is_primary: idx === 0,
+          }))
+        );
+        if (imgInsErr) {
+          res.status(400).json({ error: imgInsErr.message });
+          return;
+        }
+      }
+      updateFields.primary_image_file_id = validIds[0] || null;
+    }
+
     const { data, error } = await admin
       .from('items')
-      .update({
-        is_published_online: isPublished,
-        online_price: onlinePrice,
-        online_slug: onlineSlug,
-        online_description: onlineDescription,
-      })
+      .update(updateFields)
       .eq('id', parsedId.data)
-      .select('id, is_published_online, online_price, online_slug, online_description')
+      .select('id, is_published_online, online_price, online_slug, online_description, category_id, product_line, primary_image_file_id')
       .single();
 
     if (error) {
@@ -476,6 +554,7 @@ export function registerStoreAdminRoutes(app: Express): void {
       is_published_online: isPublished,
       online_price: onlinePrice,
       online_slug: onlineSlug,
+      category_id: updateFields.category_id ?? existingItem.category_id,
     });
 
     res.json({ item: data });
@@ -976,4 +1055,407 @@ export function registerStoreAdminRoutes(app: Express): void {
     }
     res.json({ quotation: data });
   }));
+
+  // Storefront Customization (Hero Slider, Announcement Bar, Showcase Category Cards, COD/Pickup)
+  const showcaseCategorySchema = z.object({
+    id: z.string().trim().min(1).max(64),
+    title: z.string().trim().min(1).max(80),
+    subtitle: z.string().trim().max(140).default(''),
+    product_line: z.string().trim().max(40).default('all'),
+    category_id: UUID_SCHEMA.nullable().optional(),
+    cta_link: z.string().trim().max(240).nullable().optional(),
+    image_file_id: UUID_SCHEMA.nullable().optional(),
+    sort_order: z.number().int().min(0).default(0),
+    is_active: z.boolean().default(true),
+  });
+
+  const customizationSchema = z.object({
+    pickup_enabled: z.boolean().optional(),
+    cod_enabled: z.boolean().optional(),
+    hero_autoplay: z.boolean().optional(),
+    hero_interval_ms: z.number().int().min(2500).max(15000).optional(),
+    hero_eyebrow: z.string().trim().max(80).optional(),
+    announcement_enabled: z.boolean().optional(),
+    announcement_text: z.string().trim().max(180).optional(),
+    category_section_title: z.string().trim().max(100).optional(),
+    category_section_subtitle: z.string().trim().max(200).optional(),
+    custom_categories: z.array(showcaseCategorySchema).max(24).optional(),
+    category_images: z.record(UUID_SCHEMA, UUID_SCHEMA).optional(),
+  });
+
+  app.put('/api/store-admin/customization', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager', 'storekeeper'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can customize the storefront.' });
+      return;
+    }
+    const parsed = customizationSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid storefront customization payload.' });
+      return;
+    }
+
+    const admin = req.supabaseAdmin!;
+    const { data: existingSlot } = await admin
+      .from('integration_settings')
+      .select('enabled, status, config_public')
+      .eq('integration_key', 'online_store')
+      .maybeSingle();
+
+    const prevPub = ((existingSlot?.config_public || {}) as Record<string, unknown>);
+    const input = parsed.data;
+    const nextPub: Record<string, unknown> = {
+      ...prevPub,
+      ...(input.pickup_enabled !== undefined ? { pickup_enabled: input.pickup_enabled } : {}),
+      ...(input.cod_enabled !== undefined ? { cod_enabled: input.cod_enabled } : {}),
+      ...(input.hero_autoplay !== undefined ? { hero_autoplay: input.hero_autoplay } : {}),
+      ...(input.hero_interval_ms !== undefined ? { hero_interval_ms: input.hero_interval_ms } : {}),
+      ...(input.hero_eyebrow !== undefined ? { hero_eyebrow: input.hero_eyebrow } : {}),
+      ...(input.announcement_enabled !== undefined ? { announcement_enabled: input.announcement_enabled } : {}),
+      ...(input.announcement_text !== undefined ? { announcement_text: input.announcement_text } : {}),
+      ...(input.category_section_title !== undefined ? { category_section_title: input.category_section_title } : {}),
+      ...(input.category_section_subtitle !== undefined ? { category_section_subtitle: input.category_section_subtitle } : {}),
+      ...(input.custom_categories !== undefined
+        ? {
+            custom_categories: input.custom_categories.map((cat, idx) => ({
+              ...cat,
+              category_id: cat.category_id || null,
+              image_file_id: cat.image_file_id || null,
+              cta_link: cat.cta_link ? resolveSafeStorePath(cat.cta_link, '/catalogue') : null,
+              sort_order: cat.sort_order ?? idx,
+            })),
+          }
+        : {}),
+      ...(input.category_images !== undefined ? { category_images: input.category_images } : {}),
+    };
+
+    const { error: updErr } = await admin
+      .from('integration_settings')
+      .upsert(
+        {
+          integration_key: 'online_store',
+          enabled: existingSlot?.enabled ?? true,
+          status: existingSlot?.status || 'configured',
+          config_public: nextPub,
+        },
+        { onConflict: 'integration_key' }
+      );
+
+    if (updErr) {
+      res.status(400).json({ error: updErr.message });
+      return;
+    }
+
+    await writeAudit(req.staffUser!.id, req.staffUser!.email, 'store.customization_updated', 'integration_settings', null, {
+      custom_categories_count: Array.isArray(nextPub.custom_categories) ? nextPub.custom_categories.length : null,
+    });
+
+    res.json({ customization: normalizeStoreCustomization(nextPub) });
+  }));
+
+  // E-Commerce & ERP Product Categories CRUD (with optional category image stored in online_store config_public)
+  const storeCategorySchema = z.object({
+    name: z.string().trim().min(1).max(100),
+    description: z.string().trim().max(300).nullable().optional(),
+    image_file_id: UUID_SCHEMA.nullable().optional(),
+  });
+
+  app.post('/api/store-admin/categories', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager', 'storekeeper'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can add product categories.' });
+      return;
+    }
+    const parsed = storeCategorySchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid category data.' });
+      return;
+    }
+
+    const admin = req.supabaseAdmin!;
+    const { data: dup } = await admin
+      .from('item_categories')
+      .select('id, is_active')
+      .ilike('name', parsed.data.name)
+      .maybeSingle();
+
+    let categoryRow: Record<string, unknown>;
+    if (dup && dup.is_active === false) {
+      const { data: revived, error: revErr } = await admin
+        .from('item_categories')
+        .update({
+          name: parsed.data.name,
+          description: parsed.data.description ?? null,
+          is_active: true,
+        })
+        .eq('id', dup.id)
+        .select('*')
+        .single();
+      if (revErr) {
+        res.status(400).json({ error: revErr.message });
+        return;
+      }
+      categoryRow = revived as Record<string, unknown>;
+    } else if (dup) {
+      res.status(409).json({ error: `Category "${parsed.data.name}" already exists.` });
+      return;
+    } else {
+      const { data: created, error: insErr } = await admin
+        .from('item_categories')
+        .insert({
+          name: parsed.data.name,
+          description: parsed.data.description ?? null,
+          is_active: true,
+          created_by: req.staffUser!.id,
+        })
+        .select('*')
+        .single();
+      if (insErr) {
+        res.status(400).json({ error: insErr.message });
+        return;
+      }
+      categoryRow = created as Record<string, unknown>;
+    }
+
+    if (parsed.data.image_file_id) {
+      const { data: slot } = await admin
+        .from('integration_settings')
+        .select('enabled, status, config_public')
+        .eq('integration_key', 'online_store')
+        .maybeSingle();
+      const prevPub = (slot?.config_public || {}) as Record<string, unknown>;
+      const prevImgs =
+        prevPub.category_images && typeof prevPub.category_images === 'object'
+          ? { ...(prevPub.category_images as Record<string, string>) }
+          : {};
+      prevImgs[String(categoryRow.id)] = parsed.data.image_file_id;
+      await admin.from('integration_settings').upsert(
+        {
+          integration_key: 'online_store',
+          enabled: slot?.enabled ?? true,
+          status: slot?.status || 'configured',
+          config_public: { ...prevPub, category_images: prevImgs },
+        },
+        { onConflict: 'integration_key' }
+      );
+    }
+
+    await writeAudit(req.staffUser!.id, req.staffUser!.email, 'store.category_created', 'item_category', String(categoryRow.id), {
+      name: parsed.data.name,
+    });
+    res.status(201).json({ category: categoryRow });
+  }));
+
+  app.patch('/api/store-admin/categories/:id', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager', 'storekeeper'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can edit product categories.' });
+      return;
+    }
+    const parsedId = UUID_SCHEMA.safeParse(req.params.id);
+    const parsed = storeCategorySchema.partial().safeParse(req.body);
+    if (!parsedId.success || !parsed.success) {
+      res.status(400).json({ error: 'Valid category ID and payload required.' });
+      return;
+    }
+
+    const admin = req.supabaseAdmin!;
+    const patch: Record<string, unknown> = {};
+    if (parsed.data.name !== undefined) patch.name = parsed.data.name;
+    if (parsed.data.description !== undefined) patch.description = parsed.data.description;
+
+    let categoryRow: Record<string, unknown> | null = null;
+    if (Object.keys(patch).length > 0) {
+      const { data, error } = await admin
+        .from('item_categories')
+        .update(patch)
+        .eq('id', parsedId.data)
+        .select('*')
+        .single();
+      if (error) {
+        res.status(400).json({ error: error.message });
+        return;
+      }
+      categoryRow = data as Record<string, unknown>;
+    } else {
+      const { data } = await admin.from('item_categories').select('*').eq('id', parsedId.data).maybeSingle();
+      categoryRow = data as Record<string, unknown> | null;
+    }
+
+    if (!categoryRow) {
+      res.status(404).json({ error: 'Category not found.' });
+      return;
+    }
+
+    if (parsed.data.image_file_id !== undefined) {
+      const { data: slot } = await admin
+        .from('integration_settings')
+        .select('enabled, status, config_public')
+        .eq('integration_key', 'online_store')
+        .maybeSingle();
+      const prevPub = (slot?.config_public || {}) as Record<string, unknown>;
+      const prevImgs =
+        prevPub.category_images && typeof prevPub.category_images === 'object'
+          ? { ...(prevPub.category_images as Record<string, string>) }
+          : {};
+      if (parsed.data.image_file_id) {
+        prevImgs[parsedId.data] = parsed.data.image_file_id;
+      } else {
+        delete prevImgs[parsedId.data];
+      }
+      await admin.from('integration_settings').upsert(
+        {
+          integration_key: 'online_store',
+          enabled: slot?.enabled ?? true,
+          status: slot?.status || 'configured',
+          config_public: { ...prevPub, category_images: prevImgs },
+        },
+        { onConflict: 'integration_key' }
+      );
+    }
+
+    res.json({ category: categoryRow });
+  }));
+
+  app.delete('/api/store-admin/categories/:id', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager', 'storekeeper'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Only Owner, Manager, or Storekeeper can delete product categories.' });
+      return;
+    }
+    const parsedId = UUID_SCHEMA.safeParse(req.params.id);
+    if (!parsedId.success) {
+      res.status(400).json({ error: 'Valid category ID required.' });
+      return;
+    }
+
+    const admin = req.supabaseAdmin!;
+    const { data: inUse } = await admin
+      .from('items')
+      .select('id')
+      .eq('category_id', parsedId.data)
+      .limit(1);
+
+    if (inUse && inUse.length > 0) {
+      // Soft-deactivate so existing item historical references stay valid
+      await admin.from('item_categories').update({ is_active: false }).eq('id', parsedId.data);
+    } else {
+      await admin.from('item_categories').delete().eq('id', parsedId.data);
+    }
+
+    const { data: slot } = await admin
+      .from('integration_settings')
+      .select('enabled, status, config_public')
+      .eq('integration_key', 'online_store')
+      .maybeSingle();
+    if (slot?.config_public && typeof slot.config_public === 'object') {
+      const prevPub = slot.config_public as Record<string, unknown>;
+      if (prevPub.category_images && typeof prevPub.category_images === 'object') {
+        const nextImgs = { ...(prevPub.category_images as Record<string, string>) };
+        delete nextImgs[parsedId.data];
+        await admin
+          .from('integration_settings')
+          .update({ config_public: { ...prevPub, category_images: nextImgs } })
+          .eq('integration_key', 'online_store');
+      }
+    }
+
+    await writeAudit(req.staffUser!.id, req.staffUser!.email, 'store.category_deleted', 'item_category', parsedId.data, {});
+    res.json({ ok: true });
+  }));
+
+  // Dispatch Back-in-Stock email alerts for newly replenished published SKUs
+  app.post('/api/store-admin/stock-alerts/dispatch', ...guard, asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!['owner', 'manager', 'storekeeper'].includes(req.staffUser!.role)) {
+      res.status(403).json({ error: 'Insufficient permission to dispatch stock alerts.' });
+      return;
+    }
+    const rawItemIds = Array.isArray(req.body?.itemIds)
+      ? (req.body.itemIds as unknown[]).map((id) => String(id).trim()).filter((id) => UUID_SCHEMA.safeParse(id).success)
+      : [];
+
+    const admin = req.supabaseAdmin!;
+    let alertsQuery = admin
+      .from('store_stock_alerts')
+      .select('id, customer_id, customer_email, item_id, variant_id')
+      .eq('status', 'active')
+      .limit(200);
+
+    if (rawItemIds.length > 0) {
+      alertsQuery = alertsQuery.in('item_id', rawItemIds);
+    }
+
+    const { data: activeAlerts, error: alertErr } = await alertsQuery;
+    if (alertErr) {
+      res.status(400).json({ error: alertErr.message });
+      return;
+    }
+    if (!activeAlerts || activeAlerts.length === 0) {
+      res.json({ checked: 0, notified: 0 });
+      return;
+    }
+
+    const alertItemIds = Array.from(new Set(activeAlerts.map((a) => String(a.item_id))));
+    const { data: pubItems } = await admin
+      .from('published_store_items_view')
+      .select('id, name, in_stock, available_qty, variants')
+      .in('id', alertItemIds);
+
+    const itemMap = new Map(
+      (pubItems || []).map((p) => [
+        String(p.id),
+        p as {
+          id: string;
+          name: string;
+          in_stock: boolean;
+          available_qty: number;
+          variants?: Array<{ id: string; variant_name: string; available_qty: number }>;
+        },
+      ])
+    );
+
+    const emailEnabled = await isModuleEnabledServer('email_notifications');
+    let notifiedCount = 0;
+
+    for (const alert of activeAlerts) {
+      const pub = itemMap.get(String(alert.item_id));
+      if (!pub || !pub.in_stock) continue;
+      let matchedVariantName: string | null = null;
+      if (alert.variant_id) {
+        const foundVar = (pub.variants || []).find((v) => v.id === alert.variant_id);
+        if (!foundVar || Number(foundVar.available_qty || 0) <= 0) continue;
+        matchedVariantName = foundVar.variant_name;
+      }
+
+      if (emailEnabled && alert.customer_email) {
+        const title = matchedVariantName
+          ? `${pub.name} (${matchedVariantName}) is Back in Stock`
+          : `${pub.name} is Back in Stock`;
+        const text = `Good news! "${pub.name}"${matchedVariantName ? ` (${matchedVariantName})` : ''} has been replenished at our showroom and is ready to order online.`;
+        const mailResult = await sendSmtpOrWebhookEmail(admin, {
+          to: alert.customer_email,
+          subject: title,
+          text,
+          entityType: 'store_stock_alert',
+          entityId: String(alert.id),
+        });
+        await admin.from('message_logs').insert({
+          channel: 'email',
+          recipient: alert.customer_email,
+          template_key: 'store_back_in_stock',
+          rendered_body: text,
+          status: mailResult.status,
+          error_message: mailResult.errorMessage,
+          entity_type: 'store_stock_alert',
+          entity_id: String(alert.id),
+          sent_by: req.staffUser!.id,
+        });
+      }
+
+      await admin
+        .from('store_stock_alerts')
+        .update({ status: 'notified', notified_at: new Date().toISOString() })
+        .eq('id', alert.id);
+      notifiedCount += 1;
+    }
+
+    res.json({ checked: activeAlerts.length, notified: notifiedCount });
+  }));
 }
+

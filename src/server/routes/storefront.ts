@@ -2,9 +2,17 @@ import crypto from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import type { Express, NextFunction, Request, RequestHandler, Response } from 'express';
 import { z } from 'zod';
-import { computeTileOrderQty, computeStoreOrderTotals, matchDeliveryZone } from '../../core/storeCatalog.ts';
+import {
+  computeStoreOrderTotals,
+  computeTileOrderQty,
+  DEFAULT_SHOWCASE_CATEGORIES,
+  matchDeliveryZone,
+  normalizeStoreCustomization,
+} from '../../core/storeCatalog.ts';
 import { roundHalfUp } from '../../core/money.ts';
 import type {
+  CustomerRecord,
+  CustomerSavedAddress,
   PublishedStoreItemRecord,
   StoreCouponRecord,
   StoreDeliveryZoneRecord,
@@ -169,6 +177,15 @@ async function queueCustomerOrderEmailIfEnabled(
   });
 }
 
+function escapeInvoiceHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function generateStoreOrderNumber(): string {
   const now = new Date();
   const y = String(now.getUTCFullYear()).slice(-2);
@@ -254,6 +271,16 @@ export function registerStorefrontRoutes(app: Express): void {
         storeName: 'RV Tiles & Decor',
         pickupEnabled: true,
         codEnabled: true,
+        heroAutoplay: true,
+        heroIntervalMs: 5000,
+        heroEyebrow: 'Showroom Direct · Live Inventory',
+        announcementEnabled: false,
+        announcementText: '',
+        categorySectionTitle: 'Curated Collections',
+        categorySectionSubtitle: '',
+        customCategories: DEFAULT_SHOWCASE_CATEGORIES,
+        categories: [],
+        brands: [],
         razorpayEnabled: false,
         razorpayKeyId: null,
         banners: [],
@@ -287,6 +314,8 @@ export function registerStorefrontRoutes(app: Express): void {
         { data: pages },
         { data: zones },
         { data: coupons },
+        { data: itemCategories },
+        { data: brandsData },
       ] = await Promise.all([
         aiAssistantPromise,
         admin.from('business').select('name, phone, email, address, logo_file_id, gst_registered').eq('id', 1).maybeSingle(),
@@ -307,6 +336,12 @@ export function registerStorefrontRoutes(app: Express): void {
               .select('id, code, description, discount_type, discount_value, min_order_amount, max_discount, valid_until, usage_limit, used_count, is_active')
               .eq('is_active', true)
           : Promise.resolve({ data: [] }),
+        onlineStoreEnabled
+          ? admin.from('item_categories').select('id, name, description').eq('is_active', true).order('name')
+          : Promise.resolve({ data: [] }),
+        onlineStoreEnabled
+          ? admin.from('brands').select('id, name, product_line').eq('is_active', true).order('name')
+          : Promise.resolve({ data: [] }),
       ]);
 
       const todayStr = new Date().toISOString().slice(0, 10);
@@ -325,6 +360,19 @@ export function registerStorefrontRoutes(app: Express): void {
         .map(({ usage_limit: _ul, used_count: _uc, ...rest }) => rest);
 
       const storePub = (storeInt?.config_public || {}) as Record<string, unknown>;
+      const customization = normalizeStoreCustomization(storePub);
+      const publicCategories = (itemCategories || []).map((c) => ({
+        id: String(c.id),
+        name: String(c.name),
+        description: c.description ? String(c.description) : null,
+        image_file_id: customization.category_images[String(c.id)] || null,
+      }));
+      const publicBrands = (brandsData || []).map((b) => ({
+        id: String(b.id),
+        name: String(b.name),
+        product_line: b.product_line ? String(b.product_line) : null,
+      }));
+
       sendWithEtag(
         req,
         res,
@@ -337,8 +385,18 @@ export function registerStorefrontRoutes(app: Express): void {
           email: biz?.email || null,
           address: biz?.address || null,
           logoUrl: biz?.logo_file_id ? `/api/store/files/${biz.logo_file_id}` : null,
-          pickupEnabled: storePub.pickup_enabled !== false && storePub.pickup_enabled !== 'false',
-          codEnabled: storePub.cod_enabled !== false && storePub.cod_enabled !== 'false',
+          pickupEnabled: customization.pickup_enabled,
+          codEnabled: customization.cod_enabled,
+          heroAutoplay: customization.hero_autoplay,
+          heroIntervalMs: customization.hero_interval_ms,
+          heroEyebrow: customization.hero_eyebrow,
+          announcementEnabled: customization.announcement_enabled,
+          announcementText: customization.announcement_text,
+          categorySectionTitle: customization.category_section_title,
+          categorySectionSubtitle: customization.category_section_subtitle,
+          customCategories: customization.custom_categories.filter((c) => c.is_active),
+          categories: publicCategories,
+          brands: publicBrands,
           razorpayEnabled: onlineStoreEnabled && razorpayCfg.enabled,
           razorpayKeyId: onlineStoreEnabled && razorpayCfg.enabled ? razorpayCfg.keyId : null,
           banners: banners || [],
@@ -370,7 +428,7 @@ export function registerStorefrontRoutes(app: Express): void {
 
     try {
       // Strictly verify the file is linked to a published store asset (never expose private ERP files)
-      const [{ data: bizLogo }, { data: bannerMatch }, { data: pubPrimary }, { data: pubGallery }] =
+      const [{ data: bizLogo }, { data: bannerMatch }, { data: pubPrimary }, { data: pubGallery }, { data: storeInt }] =
         await Promise.all([
           admin.from('business').select('id').eq('id', 1).eq('logo_file_id', fileId).maybeSingle(),
           admin.from('store_banners').select('id').eq('image_file_id', fileId).eq('is_active', true).limit(1).maybeSingle(),
@@ -390,9 +448,17 @@ export function registerStorefrontRoutes(app: Express): void {
             .eq('items.is_active', true)
             .limit(1)
             .maybeSingle(),
+          admin.from('integration_settings').select('config_public').eq('integration_key', 'online_store').maybeSingle(),
         ]);
 
-      if (!bizLogo && !bannerMatch && !pubPrimary && !pubGallery) {
+      const customization = normalizeStoreCustomization(
+        (storeInt?.config_public || {}) as Record<string, unknown>
+      );
+      const customCategoryMatch =
+        customization.custom_categories.some((c) => c.is_active && c.image_file_id === fileId) ||
+        Object.values(customization.category_images).includes(fileId);
+
+      if (!bizLogo && !bannerMatch && !pubPrimary && !pubGallery && !customCategoryMatch) {
         res.status(404).json({ error: 'Public storefront file not found.' });
         return;
       }
@@ -569,7 +635,45 @@ export function registerStorefrontRoutes(app: Express): void {
         .eq('status', 'approved')
         .order('created_at', { ascending: false });
 
-      res.json({ item, reviews: reviews || [] });
+      const rawReviews = (reviews || []) as Array<{
+        id: string;
+        item_id: string;
+        customer_id: string;
+        customer_name: string;
+        rating: number;
+        title: string | null;
+        comment: string;
+        status: string;
+        created_at: string;
+      }>;
+      const verifiedCustomerIds = new Set<string>();
+      const reviewerCustomerIds = Array.from(
+        new Set(rawReviews.map((r) => r.customer_id).filter(Boolean))
+      );
+      if (reviewerCustomerIds.length > 0) {
+        try {
+          const { data: verifiedOrders } = await admin
+            .from('store_orders')
+            .select('customer_id, store_order_lines!inner(item_id)')
+            .in('customer_id', reviewerCustomerIds)
+            .in('status', ['delivered', 'picked_up'])
+            .eq('store_order_lines.item_id', item.id);
+          for (const row of verifiedOrders || []) {
+            if (row && typeof row.customer_id === 'string' && row.customer_id) {
+              verifiedCustomerIds.add(row.customer_id);
+            }
+          }
+        } catch {
+          // Non-fatal fallback: omit verified badge if order verification lookup fails
+        }
+      }
+
+      const enrichedReviews = rawReviews.map((rev) => ({
+        ...rev,
+        verified_buyer: verifiedCustomerIds.has(rev.customer_id),
+      }));
+
+      res.json({ item, reviews: enrichedReviews });
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Unable to load product.',
@@ -743,7 +847,15 @@ export function registerStorefrontRoutes(app: Express): void {
       return;
     }
 
-    res.json({ session: authData.session, customer });
+    const meta = (authData.user.user_metadata || {}) as Record<string, unknown>;
+    const enrichedCustomer: CustomerRecord = {
+      ...(customer as CustomerRecord),
+      company_name: typeof meta.company_name === 'string' ? meta.company_name : null,
+      gstin: typeof meta.gstin === 'string' ? meta.gstin : null,
+      preferred_fulfillment: meta.preferred_fulfillment === 'pickup' ? 'pickup' : 'delivery',
+      addresses: Array.isArray(meta.addresses) ? (meta.addresses as CustomerSavedAddress[]) : [],
+    };
+    res.json({ session: authData.session, customer: enrichedCustomer });
   }));
 
   app.post('/api/store/auth/resend-verification', storeAuthRecoveryLimiter, requireOnlineStoreEnabled, asyncHandler(async (req: Request, res: Response) => {
@@ -832,11 +944,32 @@ export function registerStorefrontRoutes(app: Express): void {
   }));
 
   app.patch('/api/store/auth/me', requireOnlineStoreEnabled, requireCustomerAuth, asyncHandler<CustomerAuthenticatedRequest>(async (req, res: Response) => {
+    const savedAddressSchema = z.object({
+      id: z.string().trim().min(1).max(64),
+      label: z.string().trim().min(1).max(40),
+      recipient_name: z.string().trim().min(1).max(120),
+      phone: z.string().trim().max(30).default(''),
+      address: z.string().trim().min(4).max(500),
+      pincode: z.string().trim().min(3).max(16),
+      area: z.string().trim().max(120).default(''),
+      is_default: z.boolean().default(false),
+    });
+
     const profilePatchSchema = z.object({
       full_name: z.string().trim().min(2).max(120).optional(),
       phone: z.string().trim().max(30).nullable().optional(),
       default_address: z.string().trim().max(500).nullable().optional(),
       default_pincode: z.string().trim().max(16).nullable().optional(),
+      company_name: z.string().trim().max(140).nullable().optional(),
+      gstin: z
+        .string()
+        .trim()
+        .max(20)
+        .nullable()
+        .optional()
+        .refine((v) => !v || /^[0-9A-Za-z-]{6,20}$/.test(v), 'Enter a valid GSTIN or Tax ID.'),
+      preferred_fulfillment: z.enum(['delivery', 'pickup']).optional(),
+      addresses: z.array(savedAddressSchema).max(10).optional(),
     });
     const parsed = profilePatchSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -845,23 +978,48 @@ export function registerStorefrontRoutes(app: Express): void {
     }
 
     const admin = req.supabaseAdmin!;
-    const fullName = parsed.data.full_name ?? req.customer!.full_name;
+    const input = parsed.data;
+    const fullName = input.full_name ?? req.customer!.full_name;
+
+    let normalizedAddresses = req.customer!.addresses || [];
+    if (input.addresses !== undefined) {
+      let seenDefault = false;
+      normalizedAddresses = input.addresses.map((addr) => {
+        if (addr.is_default && !seenDefault) {
+          seenDefault = true;
+          return addr;
+        }
+        return { ...addr, is_default: false };
+      });
+      if (normalizedAddresses.length > 0 && !seenDefault) {
+        normalizedAddresses[0] = { ...normalizedAddresses[0], is_default: true };
+      }
+    }
+
+    const defaultAddrEntry = normalizedAddresses.find((a) => a.is_default) || normalizedAddresses[0] || null;
+    const nextDefaultAddress =
+      input.default_address !== undefined
+        ? input.default_address || null
+        : input.addresses !== undefined
+          ? defaultAddrEntry?.address || null
+          : req.customer!.default_address;
+    const nextDefaultPincode =
+      input.default_pincode !== undefined
+        ? input.default_pincode || null
+        : input.addresses !== undefined
+          ? defaultAddrEntry?.pincode || null
+          : req.customer!.default_pincode;
+
     const { data, error } = await admin
       .from('customers')
       .update({
         full_name: fullName,
         phone:
-          parsed.data.phone !== undefined
-            ? parsed.data.phone || null
+          input.phone !== undefined
+            ? input.phone || null
             : req.customer!.phone,
-        default_address:
-          parsed.data.default_address !== undefined
-            ? parsed.data.default_address || null
-            : req.customer!.default_address,
-        default_pincode:
-          parsed.data.default_pincode !== undefined
-            ? parsed.data.default_pincode || null
-            : req.customer!.default_pincode,
+        default_address: nextDefaultAddress,
+        default_pincode: nextDefaultPincode,
       })
       .eq('id', req.customer!.id)
       .select('*')
@@ -870,7 +1028,78 @@ export function registerStorefrontRoutes(app: Express): void {
       res.status(400).json({ error: error.message });
       return;
     }
-    res.json({ customer: data });
+
+    const nextCompany =
+      input.company_name !== undefined ? input.company_name || null : req.customer!.company_name ?? null;
+    const nextGstin =
+      input.gstin !== undefined ? (input.gstin ? input.gstin.toUpperCase() : null) : req.customer!.gstin ?? null;
+    const nextFulfillment =
+      input.preferred_fulfillment ?? req.customer!.preferred_fulfillment ?? 'delivery';
+
+    try {
+      const { data: existingAuthUser } = await admin.auth.admin.getUserById(req.customer!.auth_user_id);
+      const prevMeta = (existingAuthUser?.user?.user_metadata || {}) as Record<string, unknown>;
+      await admin.auth.admin.updateUserById(req.customer!.auth_user_id, {
+        user_metadata: {
+          ...prevMeta,
+          full_name: fullName,
+          company_name: nextCompany,
+          gstin: nextGstin,
+          preferred_fulfillment: nextFulfillment,
+          addresses: normalizedAddresses,
+        },
+      });
+    } catch {
+      // keep core profile save resilient even if metadata sync transiently fails
+    }
+
+    const enriched: CustomerRecord = {
+      ...(data as CustomerRecord),
+      company_name: nextCompany,
+      gstin: nextGstin,
+      preferred_fulfillment: nextFulfillment,
+      addresses: normalizedAddresses,
+    };
+
+    res.json({ customer: enriched });
+  }));
+
+  app.post('/api/store/auth/change-password', storeAuthRecoveryLimiter, requireOnlineStoreEnabled, requireCustomerAuth, asyncHandler<CustomerAuthenticatedRequest>(async (req, res: Response) => {
+    const changePasswordSchema = z.object({
+      currentPassword: z.string().min(1, 'Current password is required.'),
+      newPassword: z.string().min(8, 'New password must be at least 8 characters.').max(128),
+    });
+    const parsed = changePasswordSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid password change request.' });
+      return;
+    }
+
+    const anon = getAnonSupabase();
+    const admin = req.supabaseAdmin!;
+    if (!anon) {
+      res.status(503).json({ error: 'Authentication service is not configured.' });
+      return;
+    }
+
+    const { error: verifyErr } = await anon.auth.signInWithPassword({
+      email: req.customer!.email,
+      password: parsed.data.currentPassword,
+    });
+    if (verifyErr) {
+      res.status(400).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+
+    const { error: updErr } = await admin.auth.admin.updateUserById(req.customer!.auth_user_id, {
+      password: parsed.data.newPassword,
+    });
+    if (updErr) {
+      res.status(400).json({ error: updErr.message || 'Unable to update password.' });
+      return;
+    }
+
+    res.json({ ok: true, message: 'Password changed successfully.' });
   }));
 
   // --------------------------------------------------------------------------
@@ -927,6 +1156,116 @@ export function registerStorefrontRoutes(app: Express): void {
       .delete()
       .eq('customer_id', req.customer!.id)
       .eq('item_id', parsedId.data);
+    res.json({ ok: true });
+  }));
+
+  // Back-in-Stock Alerts for signed-in customers
+  app.get('/api/store/stock-alerts', requireOnlineStoreEnabled, requireCustomerAuth, asyncHandler<CustomerAuthenticatedRequest>(async (req, res: Response) => {
+    const { data, error } = await req.supabaseAdmin!
+      .from('store_stock_alerts')
+      .select('id, item_id, variant_id, status, created_at, notified_at')
+      .eq('customer_id', req.customer!.id)
+      .eq('status', 'active')
+      .order('created_at', { ascending: false });
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+    res.json({ alerts: data || [] });
+  }));
+
+  app.post('/api/store/stock-alerts', requireOnlineStoreEnabled, requireCustomerAuth, asyncHandler<CustomerAuthenticatedRequest>(async (req, res: Response) => {
+    const parsedItemId = UUID_SCHEMA.safeParse(req.body?.itemId);
+    const rawVariantId = req.body?.variantId ? String(req.body.variantId).trim() : null;
+    const parsedVariantId = rawVariantId ? UUID_SCHEMA.safeParse(rawVariantId) : null;
+    if (!parsedItemId.success || (parsedVariantId && !parsedVariantId.success)) {
+      res.status(400).json({ error: 'Valid product selection required.' });
+      return;
+    }
+
+    const admin = req.supabaseAdmin!;
+    const variantId = parsedVariantId ? parsedVariantId.data : null;
+    const { data: pubItem } = await admin
+      .from('published_store_items_view')
+      .select('id, name, in_stock, available_qty, variants')
+      .eq('id', parsedItemId.data)
+      .maybeSingle();
+
+    if (!pubItem) {
+      res.status(404).json({ error: 'Published product not found.' });
+      return;
+    }
+
+    const existingQuery = admin
+      .from('store_stock_alerts')
+      .select('*')
+      .eq('customer_id', req.customer!.id)
+      .eq('item_id', parsedItemId.data)
+      .eq('status', 'active');
+
+    const { data: existingAlert } = await (variantId
+      ? existingQuery.eq('variant_id', variantId)
+      : existingQuery.is('variant_id', null)
+    ).maybeSingle();
+
+    if (existingAlert) {
+      res.status(200).json({
+        alert: existingAlert,
+        alreadySubscribed: true,
+        message: 'You are already subscribed for restock alerts on this product.',
+      });
+      return;
+    }
+
+    const { data: created, error: insErr } = await admin
+      .from('store_stock_alerts')
+      .insert({
+        customer_id: req.customer!.id,
+        customer_email: req.customer!.email,
+        item_id: parsedItemId.data,
+        variant_id: variantId,
+        status: 'active',
+      })
+      .select('id, item_id, variant_id, status, created_at')
+      .single();
+
+    if (insErr) {
+      res.status(400).json({ error: insErr.message });
+      return;
+    }
+
+    res.status(201).json({
+      alert: created,
+      alreadySubscribed: false,
+      message: `We will email ${req.customer!.email} as soon as stock is replenished.`,
+    });
+  }));
+
+  app.delete('/api/store/stock-alerts/:itemId', requireOnlineStoreEnabled, requireCustomerAuth, asyncHandler<CustomerAuthenticatedRequest>(async (req, res: Response) => {
+    const parsedItemId = UUID_SCHEMA.safeParse(req.params.itemId);
+    if (!parsedItemId.success) {
+      res.status(400).json({ error: 'Valid itemId required.' });
+      return;
+    }
+    const rawVar = typeof req.query.variantId === 'string' ? req.query.variantId.trim() : null;
+    const parsedVar = rawVar ? UUID_SCHEMA.safeParse(rawVar) : null;
+    if (parsedVar && !parsedVar.success) {
+      res.status(400).json({ error: 'Invalid variantId.' });
+      return;
+    }
+
+    let delQuery = req.supabaseAdmin!
+      .from('store_stock_alerts')
+      .update({ status: 'cancelled' })
+      .eq('customer_id', req.customer!.id)
+      .eq('item_id', parsedItemId.data)
+      .eq('status', 'active');
+
+    if (parsedVar?.data) {
+      delQuery = delQuery.eq('variant_id', parsedVar.data);
+    }
+
+    await delQuery;
     res.json({ ok: true });
   }));
 
@@ -1406,6 +1745,87 @@ export function registerStorefrontRoutes(app: Express): void {
     }
   }));
 
+  app.post('/api/store/orders/:id/retry-razorpay', storePaymentVerifyLimiter, requireOnlineStoreEnabled, requireCustomerAuth, asyncHandler<CustomerAuthenticatedRequest>(async (req, res: Response) => {
+    const parsedId = UUID_SCHEMA.safeParse(req.params.id);
+    if (!parsedId.success) {
+      res.status(400).json({ error: 'Valid order ID required.' });
+      return;
+    }
+
+    const admin = req.supabaseAdmin!;
+    try {
+      const [{ data: order }, razorpayCfg] = await Promise.all([
+        admin
+          .from('store_orders')
+          .select('*')
+          .eq('id', parsedId.data)
+          .eq('customer_id', req.customer!.id)
+          .maybeSingle(),
+        getStoreRazorpayConfig(admin),
+      ]);
+
+      if (!order) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+      if (order.payment_method !== 'razorpay') {
+        res.status(400).json({ error: 'This order does not use online Razorpay payment.' });
+        return;
+      }
+      if (order.payment_status === 'paid') {
+        res.status(400).json({ error: 'Order payment has already been completed.' });
+        return;
+      }
+      if (order.status !== 'pending') {
+        res.status(400).json({ error: 'Payment retry is only available for pending orders.' });
+        return;
+      }
+      if (!razorpayCfg.enabled || !razorpayCfg.keyId || !razorpayCfg.keySecret) {
+        res.status(403).json({ error: 'Razorpay online payments are not currently enabled.' });
+        return;
+      }
+
+      const rpOrder = await createRazorpayRemoteOrder({
+        keyId: razorpayCfg.keyId,
+        keySecret: razorpayCfg.keySecret,
+        amountPaise: Math.round(Number(order.grand_total) * 100),
+        receipt: `${order.order_number}-R${Date.now().toString().slice(-4)}`,
+        notes: {
+          customer_id: req.customer!.id,
+          order_id: order.id,
+        },
+      });
+
+      const { data: updatedOrder, error: updErr } = await admin
+        .from('store_orders')
+        .update({
+          razorpay_order_id: rpOrder.id,
+          payment_status: 'pending',
+        })
+        .eq('id', order.id)
+        .select('*')
+        .single();
+
+      if (updErr || !updatedOrder) {
+        throw new Error(updErr?.message || 'Unable to refresh payment order.');
+      }
+
+      res.json({
+        order: updatedOrder,
+        razorpay: {
+          id: rpOrder.id,
+          amount: rpOrder.amount,
+          currency: rpOrder.currency,
+          keyId: razorpayCfg.keyId,
+        },
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Unable to start Razorpay payment.',
+      });
+    }
+  }));
+
   app.get('/api/store/orders', requireOnlineStoreEnabled, requireCustomerAuth, asyncHandler<CustomerAuthenticatedRequest>(async (req, res: Response) => {
     const admin = req.supabaseAdmin!;
     const { data: orders, error } = await admin
@@ -1451,19 +1871,22 @@ export function registerStorefrontRoutes(app: Express): void {
   }));
 
   app.get('/api/store/orders/:id', requireOnlineStoreEnabled, requireCustomerAuth, asyncHandler<CustomerAuthenticatedRequest>(async (req, res: Response) => {
-    const parsedId = UUID_SCHEMA.safeParse(req.params.id);
-    if (!parsedId.success) {
-      res.status(400).json({ error: 'Valid order ID required.' });
+    const rawParam = String(req.params.id || '').trim();
+    if (!rawParam) {
+      res.status(400).json({ error: 'Valid order ID or order number required.' });
       return;
     }
 
+    const isUuid = UUID_SCHEMA.safeParse(rawParam).success;
     const admin = req.supabaseAdmin!;
-    const { data: order } = await admin
+    let query = admin
       .from('store_orders')
       .select('*, store_order_lines(*)')
-      .eq('id', parsedId.data)
-      .eq('customer_id', req.customer!.id)
-      .maybeSingle();
+      .eq('customer_id', req.customer!.id);
+
+    query = isUuid ? query.eq('id', rawParam) : query.ilike('order_number', rawParam);
+
+    const { data: order } = await query.maybeSingle();
 
     if (!order) {
       res.status(404).json({ error: 'Order not found.' });
@@ -1480,6 +1903,229 @@ export function registerStorefrontRoutes(app: Express): void {
       deliveryTrip = (tr as Record<string, unknown> | null) || null;
     }
     res.json({ order: { ...rest, lines: store_order_lines || [], delivery_trip: deliveryTrip } });
+  }));
+
+  app.get('/api/store/orders/:id/invoice', requireOnlineStoreEnabled, requireCustomerAuth, asyncHandler<CustomerAuthenticatedRequest>(async (req, res: Response) => {
+    const rawParam = String(req.params.id || '').trim();
+    if (!rawParam) {
+      res.status(400).json({ error: 'Valid order ID or order number required.' });
+      return;
+    }
+
+    const isUuid = UUID_SCHEMA.safeParse(rawParam).success;
+    const admin = req.supabaseAdmin!;
+    let orderQuery = admin
+      .from('store_orders')
+      .select('*, store_order_lines(*)')
+      .eq('customer_id', req.customer!.id);
+    orderQuery = isUuid ? orderQuery.eq('id', rawParam) : orderQuery.ilike('order_number', rawParam);
+
+    const [{ data: order }, { data: biz }] = await Promise.all([
+      orderQuery.maybeSingle(),
+      admin
+        .from('business')
+        .select('name, gst_registered, gstin, address, phone, email, state_code')
+        .eq('id', 1)
+        .maybeSingle(),
+    ]);
+
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+
+    const lines = ((order as { store_order_lines?: Array<Record<string, unknown>> }).store_order_lines || []);
+    const itemIds = Array.from(new Set(lines.map((l) => String(l.item_id)).filter(Boolean)));
+    const { data: itemMeta } = itemIds.length > 0
+      ? await admin.from('items').select('id, hsn_code, gst_rate').in('id', itemIds)
+      : { data: [] };
+
+    const itemMetaMap = new Map<string, { hsn_code: string | null; gst_rate: number }>(
+      (itemMeta || []).map((m) => [
+        String(m.id),
+        { hsn_code: m.hsn_code ? String(m.hsn_code) : null, gst_rate: Number(m.gst_rate ?? 0) },
+      ])
+    );
+
+    const subtotal = roundHalfUp(Number(order.subtotal || 0), 2);
+    const discountAmount = roundHalfUp(Number(order.discount_amount || 0), 2);
+    const deliveryCharge = roundHalfUp(Number(order.delivery_charge || 0), 2);
+    const grandTotal = roundHalfUp(Number(order.grand_total || 0), 2);
+    const gstRegistered = Boolean(biz?.gst_registered);
+    const netFactor = subtotal > 0 ? Math.max(0, (subtotal - discountAmount) / subtotal) : 1;
+
+    let taxableTotal = 0;
+    let taxTotal = 0;
+
+    const invoiceLines = lines.map((l) => {
+      const meta = itemMetaMap.get(String(l.item_id));
+      const gstRate = gstRegistered ? Number(meta?.gst_rate ?? 0) : 0;
+      const lineTotal = roundHalfUp(Number(l.line_total || 0), 2);
+      const netLine = roundHalfUp(lineTotal * netFactor, 2);
+      const taxAmount = gstRate > 0 ? roundHalfUp((netLine * gstRate) / (100 + gstRate), 2) : 0;
+      const taxableAmount = roundHalfUp(netLine - taxAmount, 2);
+      taxableTotal = roundHalfUp(taxableTotal + taxableAmount, 2);
+      taxTotal = roundHalfUp(taxTotal + taxAmount, 2);
+
+      return {
+        id: String(l.id),
+        item_name: String(l.item_name || ''),
+        variant_name: l.variant_name ? String(l.variant_name) : null,
+        sku: l.sku ? String(l.sku) : null,
+        hsn_code: meta?.hsn_code || null,
+        ordered_unit: String(l.ordered_unit || 'base'),
+        ordered_qty: Number(l.ordered_qty || 0),
+        base_qty: Number(l.base_qty || 0),
+        unit_price: roundHalfUp(Number(l.unit_price || 0), 2),
+        gst_rate: gstRate,
+        taxable_amount: taxableAmount,
+        tax_amount: taxAmount,
+        line_total: lineTotal,
+      };
+    });
+
+    const cgstTotal = roundHalfUp(taxTotal / 2, 2);
+    const sgstTotal = roundHalfUp(taxTotal - cgstTotal, 2);
+
+    const invoice = {
+      orderNumber: String(order.order_number),
+      orderDate: String(order.created_at),
+      status: String(order.status),
+      fulfillmentType: (order.fulfillment_type === 'pickup' ? 'pickup' : 'delivery') as 'delivery' | 'pickup',
+      paymentMethod: String(order.payment_method),
+      paymentStatus: String(order.payment_status),
+      seller: {
+        name: String(biz?.name || 'RV Tiles & Decor'),
+        gstin: biz?.gstin ? String(biz.gstin) : null,
+        gstRegistered,
+        address: biz?.address ? String(biz.address) : null,
+        phone: biz?.phone ? String(biz.phone) : null,
+        email: biz?.email ? String(biz.email) : null,
+        stateCode: biz?.state_code ? String(biz.state_code) : null,
+      },
+      buyer: {
+        name: String(order.customer_name || req.customer!.full_name),
+        companyName: req.customer!.company_name || null,
+        gstin: req.customer!.gstin || null,
+        phone: order.customer_phone ? String(order.customer_phone) : req.customer!.phone || null,
+        email: String(order.customer_email || req.customer!.email),
+        deliveryAddress: order.delivery_address ? String(order.delivery_address) : null,
+        deliveryPincode: order.delivery_pincode ? String(order.delivery_pincode) : null,
+      },
+      subtotal,
+      discountAmount,
+      deliveryCharge,
+      taxableTotal,
+      cgstTotal,
+      sgstTotal,
+      taxTotal,
+      grandTotal,
+      lines: invoiceLines,
+    };
+
+    if (String(req.query.format || '').toLowerCase() === 'html') {
+      const safeOrderNo = String(invoice.orderNumber).replace(/[^a-zA-Z0-9_-]/g, '');
+      const docLabel = invoice.seller.gstRegistered ? 'TAX INVOICE' : 'ORDER RECEIPT';
+      const rowsHtml = invoice.lines
+        .map(
+          (ln, idx) => `
+          <tr>
+            <td>${idx + 1}</td>
+            <td><strong>${escapeInvoiceHtml(ln.item_name)}</strong>${ln.variant_name ? ` (${escapeInvoiceHtml(ln.variant_name)})` : ''}${ln.sku ? `<div class="muted">SKU: ${escapeInvoiceHtml(ln.sku)}</div>` : ''}</td>
+            <td>${escapeInvoiceHtml(ln.hsn_code || '—')}</td>
+            <td class="num">${escapeInvoiceHtml(ln.base_qty)}</td>
+            <td class="num">Rs ${ln.unit_price.toFixed(2)}</td>
+            ${invoice.seller.gstRegistered ? `<td class="num">${ln.gst_rate}%</td><td class="num">Rs ${ln.tax_amount.toFixed(2)}</td>` : ''}
+            <td class="num"><strong>Rs ${ln.line_total.toFixed(2)}</strong></td>
+          </tr>`
+        )
+        .join('');
+
+      const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>${escapeInvoiceHtml(docLabel)} ${escapeInvoiceHtml(invoice.orderNumber)}</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #1c1917; margin: 32px; font-size: 12px; }
+  .head { display: flex; justify-content: space-between; border-bottom: 2px solid #1c1917; padding-bottom: 14px; margin-bottom: 18px; }
+  .title { font-size: 20px; font-weight: 700; margin: 0; }
+  .muted { color: #57534e; font-size: 11px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 18px; }
+  .box { border: 1px solid #d6d3d1; border-radius: 8px; padding: 12px; }
+  table { width: 100%; border-collapse: collapse; margin-bottom: 18px; }
+  th, td { border-bottom: 1px solid #e7e5e4; padding: 8px 6px; text-align: left; }
+  th { background: #f5f5f4; font-size: 11px; text-transform: uppercase; color: #44403c; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .totals { max-width: 320px; margin-left: auto; border: 1px solid #d6d3d1; border-radius: 8px; padding: 12px; }
+  .row { display: flex; justify-content: space-between; padding: 3px 0; }
+  .grand { border-top: 1px solid #1c1917; margin-top: 6px; padding-top: 8px; font-size: 14px; font-weight: 700; }
+  @media print { body { margin: 12px; } }
+</style>
+</head>
+<body>
+  <div class="head">
+    <div>
+      <h1 class="title">${escapeInvoiceHtml(invoice.seller.name)}</h1>
+      ${invoice.seller.gstin ? `<div class="muted">GSTIN: ${escapeInvoiceHtml(invoice.seller.gstin)}</div>` : ''}
+      ${invoice.seller.address ? `<div class="muted">${escapeInvoiceHtml(invoice.seller.address)}</div>` : ''}
+      ${invoice.seller.phone || invoice.seller.email ? `<div class="muted">${escapeInvoiceHtml([invoice.seller.phone, invoice.seller.email].filter(Boolean).join(' · '))}</div>` : ''}
+    </div>
+    <div style="text-align:right">
+      <div style="font-size:15px;font-weight:700">${escapeInvoiceHtml(docLabel)}</div>
+      <div>Order #: <strong>${escapeInvoiceHtml(invoice.orderNumber)}</strong></div>
+      <div class="muted">Date: ${escapeInvoiceHtml(new Date(invoice.orderDate).toLocaleDateString('en-IN'))}</div>
+      <div class="muted">Status: ${escapeInvoiceHtml(invoice.status.replace(/_/g, ' '))}</div>
+    </div>
+  </div>
+  <div class="grid">
+    <div class="box">
+      <div class="muted" style="font-weight:600;text-transform:uppercase;margin-bottom:4px">Billed / Shipped To</div>
+      <div><strong>${escapeInvoiceHtml(invoice.buyer.companyName || invoice.buyer.name)}</strong></div>
+      ${invoice.buyer.companyName ? `<div>Attn: ${escapeInvoiceHtml(invoice.buyer.name)}</div>` : ''}
+      ${invoice.buyer.gstin ? `<div>Buyer GSTIN: <strong>${escapeInvoiceHtml(invoice.buyer.gstin)}</strong></div>` : ''}
+      <div>${escapeInvoiceHtml(invoice.buyer.phone || '')} ${escapeInvoiceHtml(invoice.buyer.email)}</div>
+      <div class="muted" style="margin-top:4px">${escapeInvoiceHtml(invoice.fulfillmentType === 'pickup' ? 'Showroom Pickup' : [invoice.buyer.deliveryAddress, invoice.buyer.deliveryPincode].filter(Boolean).join(' - '))}</div>
+    </div>
+    <div class="box">
+      <div class="muted" style="font-weight:600;text-transform:uppercase;margin-bottom:4px">Payment &amp; Fulfillment</div>
+      <div>Fulfillment: <strong>${escapeInvoiceHtml(invoice.fulfillmentType === 'pickup' ? 'Shop Pickup' : 'Delivery')}</strong></div>
+      <div>Method: ${escapeInvoiceHtml(invoice.paymentMethod.replace(/_/g, ' ').toUpperCase())}</div>
+      <div>Payment Status: <strong>${escapeInvoiceHtml(invoice.paymentStatus.toUpperCase())}</strong></div>
+    </div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>Description</th>
+        <th>HSN</th>
+        <th class="num">Qty</th>
+        <th class="num">Rate</th>
+        ${invoice.seller.gstRegistered ? '<th class="num">GST %</th><th class="num">Tax</th>' : ''}
+        <th class="num">Amount</th>
+      </tr>
+    </thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+  <div class="totals">
+    <div class="row"><span>Subtotal</span><span>Rs ${invoice.subtotal.toFixed(2)}</span></div>
+    ${invoice.discountAmount > 0 ? `<div class="row"><span>Discount</span><span>-Rs ${invoice.discountAmount.toFixed(2)}</span></div>` : ''}
+    ${invoice.seller.gstRegistered ? `<div class="row"><span>Taxable Value</span><span>Rs ${invoice.taxableTotal.toFixed(2)}</span></div>` : ''}
+    ${invoice.seller.gstRegistered ? `<div class="row"><span>CGST + SGST</span><span>Rs ${invoice.taxTotal.toFixed(2)}</span></div>` : ''}
+    <div class="row"><span>Delivery Charge</span><span>Rs ${invoice.deliveryCharge.toFixed(2)}</span></div>
+    <div class="row grand"><span>Grand Total</span><span>Rs ${invoice.grandTotal.toFixed(2)}</span></div>
+  </div>
+</body>
+</html>`;
+
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="Invoice-${safeOrderNo}.html"`);
+      res.send(html);
+      return;
+    }
+
+    res.json({ invoice });
   }));
 
   app.post('/api/store/orders/:id/cancel', requireOnlineStoreEnabled, requireCustomerAuth, asyncHandler<CustomerAuthenticatedRequest>(async (req, res: Response) => {
@@ -1905,6 +2551,23 @@ export function registerStorefrontRoutes(app: Express): void {
         error: 'Showroom AI could not complete your request right now. Please browse the catalogue or contact our showroom.',
       });
     }
+  }));
+
+  // Customer's own quotation requests tracker
+  app.get('/api/store/quotations', requireOnlineStoreEnabled, requireCustomerAuth, asyncHandler<CustomerAuthenticatedRequest>(async (req, res: Response) => {
+    const admin = req.supabaseAdmin!;
+    const { data, error } = await admin
+      .from('store_quotation_requests')
+      .select('id, quotation_number, customer_name, customer_email, customer_phone, site_address, target_date, notes, admin_notes, status, lines, created_at, updated_at')
+      .eq('customer_id', req.customer!.id)
+      .order('created_at', { ascending: false })
+      .limit(50);
+
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+    res.json({ quotations: data || [] });
   }));
 
   // Submit project quotation inquiry from storefront

@@ -6,6 +6,7 @@ import {
 } from '@tabler/icons-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../app/AppProvider';
+import { erpFetch } from '../../core/erpFetch';
 import { todayLocalIso } from '../../core/format';
 import { supabase } from '../../core/supabase';
 import { convertToBaseQty, formatStockQty } from '../../core/units';
@@ -33,7 +34,7 @@ export function StockAdjustmentModal({
   onClose,
   onAdjusted,
 }: StockAdjustmentModalProps) {
-  const { language, showToast, t } = useApp();
+  const { language, session, showToast, t } = useApp();
   const [direction, setDirection] = useState<'in' | 'out'>('in');
   const [qtyStr, setQtyStr] = useState('1');
   const [unitId, setUnitId] = useState('');
@@ -153,6 +154,14 @@ export function StockAdjustmentModal({
         p_batch_lot: batchLot.trim() || null,
       });
       if (rpcErr) throw rpcErr;
+
+      if (direction === 'in' && session?.access_token) {
+        void erpFetch('/api/erp/store-admin/stock-alerts/dispatch', session.access_token, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ itemIds: [item.id] }),
+        }).catch(() => {});
+      }
 
       showToast(
         language === 'hi'

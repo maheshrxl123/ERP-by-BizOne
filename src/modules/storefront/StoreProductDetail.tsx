@@ -1,17 +1,33 @@
 import {
   IconArrowLeft,
+  IconBell,
+  IconBellCheck,
   IconCalculator,
   IconCheck,
+  IconDownload,
   IconHeart,
   IconHeartFilled,
+  IconMapPin,
   IconPlayerPlay,
+  IconScale,
   IconShoppingBagPlus,
   IconStar,
   IconStarFilled,
 } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
-import { computeTileOrderQty, getItemSizeLabel, resolveItemSqftPerBox } from '../../core/storeCatalog';
-import type { ProductReviewRecord, PublishedStoreItemRecord } from '../../types/decorbiz';
+import {
+  computeTileAdhesiveEstimate,
+  computeTileOrderQty,
+  getItemSizeLabel,
+  matchDeliveryZone,
+  resolveItemSqftPerBox,
+  TILE_ROOM_PRESETS,
+} from '../../core/storeCatalog';
+import type {
+  ProductReviewRecord,
+  PublishedStoreItemRecord,
+  StoreDeliveryZoneRecord,
+} from '../../types/decorbiz';
 import { StoreImage } from './StoreImage';
 import {
   formatInr,
@@ -25,10 +41,18 @@ import {
 interface StoreProductDetailProps {
   slugOrId: string;
   initialItem?: PublishedStoreItemRecord | null;
+  items?: PublishedStoreItemRecord[];
+  zones?: StoreDeliveryZoneRecord[];
+  defaultPincode?: string;
+  onPincodeChange?: (pincode: string) => void;
+  pickupEnabled?: boolean;
   customerSession: StoreCustomerSession | null;
   wishlisted: boolean;
+  compared?: boolean;
   onToggleWishlist: (itemId: string) => void;
+  onToggleCompare?: (itemId: string) => void;
   onAddToCart: (line: StoreCartItem) => void;
+  onOpenProductSlug?: (slug: string) => void;
   onBack: () => void;
   onRequireAuth: () => void;
 }
@@ -78,10 +102,18 @@ function resolveSafeVideoPlayer(rawUrl: string | null | undefined):
 export function StoreProductDetail({
   slugOrId,
   initialItem,
+  items = [],
+  zones = [],
+  defaultPincode = '',
+  onPincodeChange,
+  pickupEnabled = true,
   customerSession,
   wishlisted,
+  compared = false,
   onToggleWishlist,
+  onToggleCompare,
   onAddToCart,
+  onOpenProductSlug,
   onBack,
   onRequireAuth,
 }: StoreProductDetailProps) {
@@ -94,7 +126,21 @@ export function StoreProductDetail({
   const [qtyMode, setQtyMode] = useState<'boxes' | 'sqft' | 'base'>('base');
   const [qtyInput, setQtyInput] = useState<number>(1);
   const [addWastage, setAddWastage] = useState<boolean>(true);
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [addedFeedback, setAddedFeedback] = useState(false);
+
+  // Back-in-stock alert state
+  const [alertSubscribed, setAlertSubscribed] = useState(false);
+  const [alertSaving, setAlertSaving] = useState(false);
+  const [alertMessage, setAlertMessage] = useState<string | null>(null);
+
+  // Pincode serviceability pre-checker state
+  const [pinDraft, setPinDraft] = useState<string>(
+    defaultPincode || customerSession?.customer.default_pincode || ''
+  );
+  const [checkedPin, setCheckedPin] = useState<string>(
+    defaultPincode || customerSession?.customer.default_pincode || ''
+  );
 
   // Review state
   const [revRating, setRevRating] = useState(5);
@@ -139,6 +185,37 @@ export function StoreProductDetail({
       active = false;
     };
   }, [slugOrId]);
+
+  useEffect(() => {
+    if (defaultPincode && !pinDraft) {
+      setPinDraft(defaultPincode);
+      setCheckedPin(defaultPincode);
+    }
+  }, [defaultPincode, pinDraft]);
+
+  useEffect(() => {
+    setAlertSubscribed(false);
+    setAlertMessage(null);
+    if (!customerSession?.access_token || !item?.id) return;
+    let active = true;
+    fetch('/api/store/stock-alerts', {
+      headers: { Authorization: `Bearer ${customerSession.access_token}` },
+    })
+      .then((res) => (res.ok ? res.json() : { alerts: [] }))
+      .then((data: { alerts?: Array<{ item_id: string; variant_id: string | null }> }) => {
+        if (!active) return;
+        const found = (data.alerts || []).some(
+          (a) =>
+            a.item_id === item.id &&
+            (selectedVariantId ? a.variant_id === selectedVariantId : !a.variant_id)
+        );
+        setAlertSubscribed(found);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [customerSession?.access_token, item?.id, selectedVariantId]);
 
   useEffect(() => {
     if (!item || typeof document === 'undefined') return;
@@ -216,6 +293,61 @@ export function StoreProductDetail({
 
   const lineTotal = calcSummary.baseQty * activePrice;
   const sizeLabel = getItemSizeLabel(item);
+
+  const handleToggleStockAlert = async () => {
+    if (!customerSession) {
+      onRequireAuth();
+      return;
+    }
+    setAlertSaving(true);
+    setAlertMessage(null);
+    try {
+      if (alertSubscribed) {
+        const qs = selectedVariant?.id ? `?variantId=${encodeURIComponent(selectedVariant.id)}` : '';
+        const res = await fetch(`/api/store/stock-alerts/${item.id}${qs}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${customerSession.access_token}` },
+        });
+        if (!res.ok) throw new Error('Unable to remove restock alert.');
+        setAlertSubscribed(false);
+        setAlertMessage('Back-in-stock notification cancelled.');
+      } else {
+        const res = await fetch('/api/store/stock-alerts', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${customerSession.access_token}`,
+          },
+          body: JSON.stringify({
+            itemId: item.id,
+            variantId: selectedVariant?.id || null,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || 'Could not subscribe for restock alert.');
+        setAlertSubscribed(true);
+        setAlertMessage(data.message || `Email alert enabled for ${customerSession.customer.email}.`);
+      }
+    } catch (err) {
+      setAlertMessage(err instanceof Error ? err.message : 'Unable to update stock alert.');
+    } finally {
+      setAlertSaving(false);
+    }
+  };
+
+  const adhesiveEstimate =
+    isTile && sqftPerBox
+      ? computeTileAdhesiveEstimate(
+          calcSummary.sqftCovered || (qtyMode === 'sqft' ? qtyInput : calcSummary.baseQty * sqftPerBox)
+        )
+      : null;
+
+  const recommendedAdhesives = items
+    .filter((candidate) => candidate.product_line === 'tile_adhesive' && candidate.in_stock && candidate.id !== item.id)
+    .slice(0, 2);
+
+  const matchedZone =
+    checkedPin.trim().length >= 3 ? matchDeliveryZone(zones, { pincode: checkedPin }) : null;
 
   const handleAdd = () => {
     onAddToCart({
@@ -394,18 +526,35 @@ export function StoreProductDetail({
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-stone-900">
                 {item.name}
               </h1>
-              <button
-                type="button"
-                onClick={() => onToggleWishlist(item.id)}
-                aria-label="Toggle wishlist"
-                className="w-10 h-10 rounded-full border border-stone-300 flex items-center justify-center text-stone-700 hover:bg-stone-100 shrink-0"
-              >
-                {wishlisted ? (
-                  <IconHeartFilled size={18} className="text-rose-600" />
-                ) : (
-                  <IconHeart size={18} />
+              <div className="flex items-center gap-2 shrink-0">
+                {onToggleCompare && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleCompare(item.id)}
+                    aria-label={compared ? 'Remove from comparison' : 'Add to comparison'}
+                    className={`h-10 px-3 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                      compared
+                        ? 'border-stone-900 bg-stone-900 text-white'
+                        : 'border-stone-300 bg-white text-stone-700 hover:bg-stone-100'
+                    }`}
+                  >
+                    <IconScale size={15} />
+                    <span className="hidden sm:inline">{compared ? 'Comparing' : 'Compare'}</span>
+                  </button>
                 )}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleWishlist(item.id)}
+                  aria-label="Toggle wishlist"
+                  className="w-10 h-10 rounded-full border border-stone-300 flex items-center justify-center text-stone-700 hover:bg-stone-100 shrink-0"
+                >
+                  {wishlisted ? (
+                    <IconHeartFilled size={18} className="text-rose-600" />
+                  ) : (
+                    <IconHeart size={18} />
+                  )}
+                </button>
+              </div>
             </div>
 
             <div className="flex items-baseline gap-3 pt-1">
@@ -502,6 +651,37 @@ export function StoreProductDetail({
               )}
             </div>
 
+            {isTile && sqftPerBox && (
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-medium text-stone-600">
+                  Quick Room Area Presets (switches to sq.ft mode):
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {TILE_ROOM_PRESETS.map((preset) => {
+                    const selected = qtyMode === 'sqft' && activePresetId === preset.id && Number(qtyInput) === preset.sqft;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          setQtyMode('sqft');
+                          setQtyInput(preset.sqft);
+                          setActivePresetId(preset.id);
+                        }}
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors ${
+                          selected
+                            ? 'border-stone-900 bg-stone-900 text-white'
+                            : 'border-stone-300 bg-white text-stone-700 hover:border-stone-500'
+                        }`}
+                      >
+                        {preset.shortLabel} ({preset.sqft} sq.ft)
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
               <div>
                 <label htmlFor="store-product-qty-input" className="block text-[11px] font-medium text-stone-600 mb-1">
@@ -510,10 +690,13 @@ export function StoreProductDetail({
                 <input
                   id="store-product-qty-input"
                   type="number"
-                  min={qtyMode === 'sqft' ? 1 : 1}
+                  min={1}
                   step={qtyMode === 'sqft' ? 'any' : '1'}
                   value={qtyInput}
-                  onChange={(e) => setQtyInput(Math.max(1, Number(e.target.value) || 1))}
+                  onChange={(e) => {
+                    setActivePresetId(null);
+                    setQtyInput(Math.max(1, Number(e.target.value) || 1));
+                  }}
                   className="w-full h-11 px-3 rounded-xl border border-stone-300 bg-white text-sm font-semibold text-stone-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-sky-600"
                 />
               </div>
@@ -548,30 +731,158 @@ export function StoreProductDetail({
                   onChange={(e) => setAddWastage(e.target.checked)}
                   className="w-4 h-4 accent-sky-700"
                 />
-                <span>Include +10% cutting & breakage wastage allowance</span>
+                <span>Include +10% cutting &amp; breakage wastage allowance</span>
               </label>
             )}
 
-            <button
-              type="button"
-              disabled={!canOrder || (!item.allow_negative_stock && item.item_type === 'goods' && calcSummary.baseQty > activeAvailable)}
-              onClick={handleAdd}
-              className="w-full h-12 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-45"
-            >
-              {addedFeedback ? (
-                <>
-                  <IconCheck size={18} />
-                  <span>Added to Shopping Bag</span>
-                </>
-              ) : (
-                <>
-                  <IconShoppingBagPlus size={18} />
-                  <span>
-                    Add {calcSummary.baseQty} {item.base_unit_code} to Bag · {formatInr(lineTotal)}
+            {adhesiveEstimate && adhesiveEstimate.recommendedAdhesiveBags > 0 && (
+              <div className="rounded-xl border border-stone-200 bg-white p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-stone-900">Adhesive &amp; Grout Estimate</span>
+                  <span className="text-[11px] text-stone-600 tabular-nums">
+                    For {adhesiveEstimate.totalSqft} sq.ft covered
                   </span>
-                </>
-              )}
-            </button>
+                </div>
+                <p className="text-[11px] text-stone-600">
+                  Recommended: <strong className="text-stone-900 tabular-nums">{adhesiveEstimate.recommendedAdhesiveBags} bag(s)</strong>{' '}
+                  of 20 kg polymer tile adhesive (~35 sq.ft/bag) and{' '}
+                  <strong className="text-stone-900 tabular-nums">{adhesiveEstimate.recommendedGroutKg} kg</strong> joint grout.
+                </p>
+                {recommendedAdhesives.length > 0 && (
+                  <div className="space-y-1.5 pt-1 border-t border-stone-100">
+                    {recommendedAdhesives.map((adh) => (
+                      <div key={adh.id} className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenProductSlug?.(adh.online_slug)}
+                          className="text-left font-medium text-stone-800 hover:underline truncate"
+                        >
+                          {adh.name} ({formatInr(adh.effective_price)}/{adh.base_unit_code})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onAddToCart({
+                              key: `${adh.id}:default`,
+                              item: adh,
+                              variantId: null,
+                              variantName: null,
+                              unitPrice: Number(adh.effective_price),
+                              mode: 'base',
+                              qty: adhesiveEstimate.recommendedAdhesiveBags,
+                              baseQty: adhesiveEstimate.recommendedAdhesiveBags,
+                              wastagePct: 0,
+                              sqftCovered: null,
+                            })
+                          }
+                          className="h-7 px-2.5 rounded-lg border border-stone-300 bg-stone-50 hover:bg-stone-900 hover:text-white text-[11px] font-semibold shrink-0 transition-colors"
+                        >
+                          + Add {adhesiveEstimate.recommendedAdhesiveBags} {adh.base_unit_code}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {canOrder ? (
+              <button
+                type="button"
+                disabled={!item.allow_negative_stock && item.item_type === 'goods' && calcSummary.baseQty > activeAvailable}
+                onClick={handleAdd}
+                className="w-full h-12 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-45"
+              >
+                {addedFeedback ? (
+                  <>
+                    <IconCheck size={18} />
+                    <span>Added to Shopping Bag</span>
+                  </>
+                ) : (
+                  <>
+                    <IconShoppingBagPlus size={18} />
+                    <span>
+                      Add {calcSummary.baseQty} {item.base_unit_code} to Bag · {formatInr(lineTotal)}
+                    </span>
+                  </>
+                )}
+              </button>
+            ) : (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={alertSaving}
+                  onClick={() => void handleToggleStockAlert()}
+                  className={`w-full h-12 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors border ${
+                    alertSubscribed
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                      : 'border-stone-900 bg-stone-900 hover:bg-stone-800 text-white'
+                  }`}
+                >
+                  {alertSubscribed ? <IconBellCheck size={18} /> : <IconBell size={18} />}
+                  <span>
+                    {alertSaving
+                      ? 'Updating Alert...'
+                      : alertSubscribed
+                        ? 'Back-in-Stock Email Subscribed (Click to Cancel)'
+                        : 'Notify Me When Back in Stock'}
+                  </span>
+                </button>
+                {alertMessage && (
+                  <p className="text-[11px] text-center text-stone-600">{alertMessage}</p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Delivery Serviceability Pin-Code Pre-Checker */}
+          <div className="rounded-2xl border border-stone-200 bg-white p-4 space-y-2.5 text-xs">
+            <div className="flex items-center gap-1.5 font-semibold text-stone-900">
+              <IconMapPin size={15} className="text-sky-700" />
+              <span>Check Pincode Delivery Fee &amp; Lead Time</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={pinDraft}
+                onChange={(e) => setPinDraft(e.target.value)}
+                placeholder="Enter 6-digit pincode (e.g. 302001)"
+                aria-label="Check delivery pincode"
+                maxLength={10}
+                className="flex-1 h-10 px-3 rounded-xl border border-stone-300 text-xs font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const clean = pinDraft.trim();
+                  setCheckedPin(clean);
+                  onPincodeChange?.(clean);
+                }}
+                className="h-10 px-4 rounded-xl bg-stone-900 hover:bg-stone-800 text-white font-semibold shrink-0"
+              >
+                Check
+              </button>
+            </div>
+            {checkedPin.trim().length >= 3 && (
+              matchedZone ? (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-900 space-y-0.5">
+                  <p className="font-semibold">
+                    Serviceable in {matchedZone.zone_name} · Estimated {matchedZone.estimated_days} day(s) dispatch
+                  </p>
+                  <p className="tabular-nums">
+                    Delivery Fee: {matchedZone.delivery_charge === 0 ? 'Free' : formatInr(matchedZone.delivery_charge)}
+                    {matchedZone.min_order_amount > 0 ? ` · Min order ${formatInr(matchedZone.min_order_amount)}` : ''}
+                  </p>
+                </div>
+              ) : (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                  Pincode {checkedPin} is outside local delivery zones.
+                  {pickupEnabled
+                    ? ' Free in-store pickup from our showroom is available at checkout.'
+                    : ' Contact the showroom for custom transport dispatch.'}
+                </div>
+              )
+            )}
           </div>
 
           {/* Description & Typed Specifications */}
@@ -608,9 +919,64 @@ export function StoreProductDetail({
           <div>
             <h2 className="text-lg font-bold text-stone-900">Customer Reviews</h2>
             <p className="text-xs text-stone-500 mt-0.5">
-              {reviews.length} verified showroom review(s)
+              {reviews.length} published showroom review(s)
             </p>
           </div>
+
+          {reviews.length > 0 && (() => {
+            const totalReviews = reviews.length;
+            const avgScore =
+              reviews.reduce((sum, r) => sum + Number(r.rating || 0), 0) / totalReviews;
+            const starLevels = [5, 4, 3, 2, 1];
+            return (
+              <div
+                aria-label="Rating summary"
+                className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-4 border-b border-stone-100 pb-3">
+                  <div>
+                    <div className="text-3xl font-bold text-stone-900 tabular-nums leading-none">
+                      {avgScore.toFixed(1)}
+                    </div>
+                    <p className="text-[11px] text-stone-500 mt-1 tabular-nums">
+                      out of 5 · {totalReviews} review{totalReviews === 1 ? '' : 's'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-0.5 text-amber-500" aria-hidden="true">
+                    {[1, 2, 3, 4, 5].map((star) =>
+                      star <= Math.round(avgScore) ? (
+                        <IconStarFilled key={star} size={16} />
+                      ) : (
+                        <IconStar key={star} size={16} />
+                      )
+                    )}
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  {starLevels.map((star) => {
+                    const count = reviews.filter((r) => Math.round(Number(r.rating || 0)) === star).length;
+                    const pct = Math.round((count / totalReviews) * 100);
+                    return (
+                      <div key={star} className="flex items-center gap-2.5 text-xs">
+                        <span className="w-8 text-stone-700 font-medium tabular-nums shrink-0">
+                          {star} ★
+                        </span>
+                        <div className="flex-1 h-2 rounded-full bg-stone-100 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-amber-500 transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="w-8 text-right text-stone-500 tabular-nums shrink-0">
+                          {count}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
 
           <form onSubmit={handleReviewSubmit} className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3">
             <h3 className="text-sm font-semibold text-stone-900">Write a Review</h3>
@@ -674,13 +1040,21 @@ export function StoreProductDetail({
                       <IconStarFilled key={idx} size={14} />
                     ))}
                   </div>
-                  <span className="text-[11px] text-stone-600">
+                  <span className="text-[11px] text-stone-600 tabular-nums">
                     {new Date(rev.created_at).toLocaleDateString('en-IN')}
                   </span>
                 </div>
                 {rev.title && <h4 className="text-sm font-semibold text-stone-900">{rev.title}</h4>}
                 <p className="text-xs leading-relaxed text-stone-600">{rev.comment}</p>
-                <p className="text-[11px] font-medium text-stone-500 pt-1">By {rev.customer_name}</p>
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                  <span className="font-medium text-stone-500">By {rev.customer_name}</span>
+                  {rev.verified_buyer && (
+                    <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                      <IconCheck size={12} />
+                      <span>Verified Showroom Buyer</span>
+                    </span>
+                  )}
+                </div>
               </article>
             ))
           )}

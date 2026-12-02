@@ -1,13 +1,16 @@
 import {
-  IconArrowRight,
+  IconBell,
+  IconCalculator,
+  IconDots,
   IconFilter,
   IconHeart,
   IconHeartFilled,
+  IconHome,
+  IconLayoutGrid,
   IconMail,
   IconMapPin,
-  IconMenu2,
-  IconPackage,
   IconPhone,
+  IconScale,
   IconSearch,
   IconShoppingBag,
   IconStarFilled,
@@ -16,19 +19,28 @@ import {
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  DEFAULT_SHOWCASE_CATEGORIES,
   extractStoreFilterFacets,
   filterStoreProducts,
   getItemSizeLabel,
+  matchDeliveryZone,
   mergeStoreCartItems,
   resolveSafeStorePath,
   updateStoreCartItemQty,
+  updateStoreCartTileLine,
 } from './core/storeCatalog';
 import { StoreOrdersView, StoreWishlistView } from './modules/storefront/StoreAccountViews';
 import { StoreAiAssistant } from './modules/storefront/StoreAiAssistant';
 import { StoreAuthModal } from './modules/storefront/StoreAuthModal';
+import { StoreBrandsDirectoryView } from './modules/storefront/StoreBrandsDirectoryView';
 import { StoreCheckoutDrawer } from './modules/storefront/StoreCheckoutDrawer';
+import { StoreCompareView } from './modules/storefront/StoreCompareView';
+import { StoreHeroCarousel } from './modules/storefront/StoreHeroCarousel';
 import { StoreImage } from './modules/storefront/StoreImage';
+import { StoreNotificationsDrawer } from './modules/storefront/StoreNotificationsDrawer';
+import { StoreOrderDetailView } from './modules/storefront/StoreOrderDetailView';
 import { StoreProductDetail } from './modules/storefront/StoreProductDetail';
+import { StoreRoomCalculatorView } from './modules/storefront/StoreRoomCalculatorView';
 import {
   formatInr,
   getProductImageSrc,
@@ -46,6 +58,11 @@ import type { PublishedStoreItemRecord, StoreOrderRecord } from './types/decorbi
 const CUSTOMER_STORAGE_KEY = 'decorbiz_store_customer_session';
 const CART_STORAGE_KEY = 'decorbiz_store_cart_v1';
 const STORE_BRANDING_CACHE_KEY = 'decorbiz_store_branding_v1';
+const STORE_PINCODE_STORAGE_KEY = 'decorbiz_store_pincode_v1';
+const STORE_COMPARE_STORAGE_KEY = 'decorbiz_store_compare_v1';
+const CATALOGUE_API_PAGE_SIZE = 100;
+const CATALOGUE_DISPLAY_STEP = 48;
+const QUICK_SEARCH_CHIPS = ['600x1200', 'Matte', 'Polished', 'Brass', 'Basin'];
 
 const DEFAULT_CONFIG: StoreConfigPayload = {
   onlineStoreEnabled: true,
@@ -64,6 +81,7 @@ const DEFAULT_CONFIG: StoreConfigPayload = {
   pages: [],
   zones: [],
   coupons: [],
+  brands: [],
 };
 
 function loadInitialStoreConfig(): StoreConfigPayload {
@@ -93,12 +111,20 @@ export default function StorefrontApp() {
   const [config, setConfig] = useState<StoreConfigPayload>(loadInitialStoreConfig);
   const [configLoaded, setConfigLoaded] = useState(false);
   const [items, setItems] = useState<PublishedStoreItemRecord[]>([]);
+  const [catalogueTotal, setCatalogueTotal] = useState<number>(0);
+  const [visibleLimit, setVisibleLimit] = useState<number>(CATALOGUE_DISPLAY_STEP);
+  const [loadingMoreCatalogue, setLoadingMoreCatalogue] = useState<boolean>(false);
   const [loadingCatalogue, setLoadingCatalogue] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [moreSheetOpen, setMoreSheetOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const [mobileSearchFocused, setMobileSearchFocused] = useState(false);
 
   // Filters & search
   const [lineFilter, setLineFilter] = useState<string>('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [brandFilter, setBrandFilter] = useState<string>('all');
   const [sizeFilter, setSizeFilter] = useState<string>('all');
   const [finishFilter, setFinishFilter] = useState<string>('all');
   const [shadeFilter, setShadeFilter] = useState<string>('all');
@@ -109,7 +135,7 @@ export default function StorefrontApp() {
   const [sortBy, setSortBy] = useState<'featured' | 'price_asc' | 'price_desc' | 'newest'>('featured');
   const [showFiltersMobile, setShowFiltersMobile] = useState(false);
 
-  // Customer session, wishlist, cart & modals
+  // Customer session, wishlist, cart, compare, pincode & modals
   const [customerSession, setCustomerSession] = useState<StoreCustomerSession | null>(() => {
     try {
       const raw = window.localStorage.getItem(CUSTOMER_STORAGE_KEY);
@@ -119,6 +145,34 @@ export default function StorefrontApp() {
     }
   });
   const [wishlistIds, setWishlistIds] = useState<string[]>([]);
+  const [compareIds, setCompareIds] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(STORE_COMPARE_STORAGE_KEY);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((x): x is string => typeof x === 'string').slice(0, 4)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const [savedPincode, setSavedPincode] = useState<string>(() => {
+    try {
+      const stored = window.localStorage.getItem(STORE_PINCODE_STORAGE_KEY);
+      if (stored && /^\d{6}$/.test(stored.trim())) return stored.trim();
+      const rawSess = window.localStorage.getItem(CUSTOMER_STORAGE_KEY);
+      if (rawSess) {
+        const parsed = JSON.parse(rawSess) as StoreCustomerSession;
+        const custPin = parsed?.customer?.default_pincode?.trim() || '';
+        if (/^\d{6}$/.test(custPin)) return custPin;
+      }
+      return '';
+    } catch {
+      return '';
+    }
+  });
+  const [pincodeDraft, setPincodeDraft] = useState<string>(savedPincode);
+  const [pincodePopoverOpen, setPincodePopoverOpen] = useState<boolean>(false);
   const [cart, setCart] = useState<StoreCartItem[]>(() => {
     try {
       const raw = window.localStorage.getItem(CART_STORAGE_KEY);
@@ -131,18 +185,44 @@ export default function StorefrontApp() {
   const [recoveryToken, setRecoveryToken] = useState<string | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+  const [announcementDismissed, setAnnouncementDismissed] = useState(false);
+
+  const [profileTabQuery, setProfileTabQuery] = useState<'overview' | 'saved' | 'orders' | 'quotations' | 'profile' | 'security'>('overview');
 
   const applyQueryFiltersFromLocation = useCallback((rawPathWithSearch: string) => {
     try {
       const url = new URL(rawPathWithSearch, 'https://decorbiz.local');
-      if (url.pathname.replace(/\/+$/, '') === '/catalogue') {
+      const cleanPath = url.pathname.replace(/\/+$/, '') || '/';
+      if (cleanPath === '/catalogue') {
         const qLine = url.searchParams.get('line');
+        const qCat = url.searchParams.get('category');
+        const qBrand = url.searchParams.get('brand');
         const qSearch = url.searchParams.get('q');
         if (qLine !== null) {
           setLineFilter(qLine || 'all');
         }
+        if (qCat !== null) {
+          setCategoryFilter(qCat || 'all');
+        }
+        if (qBrand !== null) {
+          setBrandFilter(qBrand || 'all');
+        }
         if (qSearch !== null) {
           setSearchQuery(qSearch);
+        }
+      } else if (cleanPath === '/profile') {
+        const qTab = url.searchParams.get('tab');
+        if (
+          qTab === 'saved' ||
+          qTab === 'orders' ||
+          qTab === 'quotations' ||
+          qTab === 'profile' ||
+          qTab === 'security' ||
+          qTab === 'overview'
+        ) {
+          setProfileTabQuery(qTab);
+        } else {
+          setProfileTabQuery('overview');
         }
       }
       setRoute(parseStorePath(url.pathname));
@@ -153,7 +233,9 @@ export default function StorefrontApp() {
 
   const navigate = useCallback(
     (path: string) => {
-      setMobileMenuOpen(false);
+      setMoreSheetOpen(false);
+      setNotificationsOpen(false);
+      setMobileSearchFocused(false);
       if (typeof window !== 'undefined') {
         window.history.pushState({}, '', path);
         applyQueryFiltersFromLocation(path);
@@ -211,13 +293,34 @@ export default function StorefrontApp() {
     }
   }, [customerSession]);
 
+  useEffect(() => {
+    setPincodeDraft(savedPincode);
+    try {
+      if (savedPincode) {
+        window.localStorage.setItem(STORE_PINCODE_STORAGE_KEY, savedPincode);
+      } else {
+        window.localStorage.removeItem(STORE_PINCODE_STORAGE_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  }, [savedPincode]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORE_COMPARE_STORAGE_KEY, JSON.stringify(compareIds));
+    } catch {
+      // ignore
+    }
+  }, [compareIds]);
+
   const loadStoreData = useCallback(async () => {
     setLoadingCatalogue(true);
     setLoadError(null);
     try {
       const [cfgRes, catRes] = await Promise.all([
         fetch('/api/store/config'),
-        fetch('/api/store/catalogue'),
+        fetch(`/api/store/catalogue?limit=${CATALOGUE_API_PAGE_SIZE}&offset=0`),
       ]);
       if (cfgRes.ok) {
         const cfgData = (await cfgRes.json()) as StoreConfigPayload;
@@ -249,8 +352,16 @@ export default function StorefrontApp() {
       const catData = (await catRes.json()) as {
         enabled: boolean;
         items: PublishedStoreItemRecord[];
+        total?: number;
       };
-      setItems(catData.items || []);
+      const initialItems = catData.items || [];
+      setItems(initialItems);
+      setCatalogueTotal(
+        typeof catData.total === 'number' && Number.isFinite(catData.total)
+          ? catData.total
+          : initialItems.length
+      );
+      setVisibleLimit(CATALOGUE_DISPLAY_STEP);
     } catch (err) {
       console.warn('Failed to load storefront data:', err);
       setConfig((prev) => ({ ...prev, storeName: prev.storeName || 'RV Tiles & Decor' }));
@@ -274,10 +385,20 @@ export default function StorefrontApp() {
 
     if (route.view === 'catalogue') {
       pageTitle = `Catalogue — ${baseName}`;
+    } else if (route.view === 'brands') {
+      pageTitle = `Brands & Collections — ${baseName}`;
+    } else if (route.view === 'calculator') {
+      pageTitle = `Room Tile Calculator & Project BOQ — ${baseName}`;
+    } else if (route.view === 'compare') {
+      pageTitle = `Compare Products — ${baseName}`;
     } else if (route.view === 'wishlist') {
       pageTitle = `Saved Wishlist — ${baseName}`;
     } else if (route.view === 'orders') {
       pageTitle = `My Orders — ${baseName}`;
+    } else if (route.view === 'orderDetail') {
+      pageTitle = `Order ${route.orderNumber} — ${baseName}`;
+    } else if (route.view === 'profile') {
+      pageTitle = `My Profile & Account — ${baseName}`;
     } else if (route.view === 'page') {
       const pg = (config.pages || []).find((p) => p.slug === route.slug);
       if (pg) {
@@ -334,6 +455,8 @@ export default function StorefrontApp() {
     () =>
       filterStoreProducts(items, {
         productLine: lineFilter,
+        categoryId: categoryFilter,
+        brandId: brandFilter,
         size: sizeFilter,
         finish: finishFilter,
         shade: shadeFilter,
@@ -343,13 +466,54 @@ export default function StorefrontApp() {
         query: searchQuery,
         sort: sortBy,
       }),
-    [items, lineFilter, sizeFilter, finishFilter, shadeFilter, minPrice, maxPrice, inStockOnly, searchQuery, sortBy]
+    [items, lineFilter, categoryFilter, brandFilter, sizeFilter, finishFilter, shadeFilter, minPrice, maxPrice, inStockOnly, searchQuery, sortBy]
   );
 
   const allCollectionsSearchCount = useMemo(
     () => (searchQuery.trim() ? filterStoreProducts(items, { query: searchQuery }).length : items.length),
     [items, searchQuery]
   );
+
+  useEffect(() => {
+    setVisibleLimit(CATALOGUE_DISPLAY_STEP);
+  }, [lineFilter, categoryFilter, brandFilter, sizeFilter, finishFilter, shadeFilter, minPrice, maxPrice, inStockOnly, searchQuery, sortBy]);
+
+  const visibleItems = useMemo(
+    () => filteredItems.slice(0, visibleLimit),
+    [filteredItems, visibleLimit]
+  );
+
+  const handleLoadMoreCatalogue = useCallback(async () => {
+    const nextLimit = visibleLimit + CATALOGUE_DISPLAY_STEP;
+    setVisibleLimit(nextLimit);
+    if (items.length < catalogueTotal && nextLimit >= items.length && !loadingMoreCatalogue) {
+      setLoadingMoreCatalogue(true);
+      try {
+        const res = await fetch(
+          `/api/store/catalogue?limit=${CATALOGUE_API_PAGE_SIZE}&offset=${items.length}`
+        );
+        if (res.ok) {
+          const data = (await res.json()) as {
+            items?: PublishedStoreItemRecord[];
+            total?: number;
+          };
+          const incoming = data.items || [];
+          setItems((prev) => {
+            const seen = new Set(prev.map((x) => x.id));
+            const uniqueNew = incoming.filter((x) => !seen.has(x.id));
+            return [...prev, ...uniqueNew];
+          });
+          if (typeof data.total === 'number' && Number.isFinite(data.total)) {
+            setCatalogueTotal(data.total);
+          }
+        }
+      } catch (err) {
+        console.warn('Failed to load more catalogue items:', err);
+      } finally {
+        setLoadingMoreCatalogue(false);
+      }
+    }
+  }, [visibleLimit, items.length, catalogueTotal, loadingMoreCatalogue]);
 
   const handleToggleWishlist = async (itemId: string) => {
     if (!customerSession) {
@@ -397,6 +561,19 @@ export default function StorefrontApp() {
     setCart((prev) => mergeStoreCartItems(prev, line));
   };
 
+  const handleToggleCompare = (itemId: string) => {
+    setCompareIds((prev) => {
+      if (prev.includes(itemId)) {
+        return prev.filter((id) => id !== itemId);
+      }
+      if (prev.length >= 4) {
+        setBannerMessage('You can compare up to 4 products at a time. Open Compare to remove one first.');
+        return prev;
+      }
+      return [...prev, itemId];
+    });
+  };
+
   const handleOrderComplete = (order: StoreOrderRecord) => {
     setCartOpen(false);
     setBannerMessage(`Order ${order.order_number} confirmed! Track status updates below.`);
@@ -404,28 +581,188 @@ export default function StorefrontApp() {
     void loadStoreData();
   };
 
-  const primaryBanner = (config.banners || [])[0] || null;
-  const heroImageUrl =
-    primaryBanner?.image_file_id ? `/api/store/files/${primaryBanner.image_file_id}` : STORE_HERO_DEFAULT_IMAGE;
+  const showcaseCards = useMemo(() => {
+    const raw =
+      config.customCategories && config.customCategories.length > 0
+        ? config.customCategories
+        : DEFAULT_SHOWCASE_CATEGORIES;
+    return raw.filter((c) => c.is_active !== false);
+  }, [config.customCategories]);
+
+  const brandFilterOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const b of config.brands || []) {
+      map.set(b.id, b.name);
+    }
+    for (const it of items) {
+      if (it.brand_id && it.brand_name && !map.has(it.brand_id)) {
+        map.set(it.brand_id, it.brand_name);
+      }
+    }
+    return Array.from(map.entries())
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [config.brands, items]);
+
+  const activeCategoryName = useMemo(() => {
+    if (categoryFilter === 'all') return null;
+    return (config.categories || []).find((c) => c.id === categoryFilter)?.name || null;
+  }, [categoryFilter, config.categories]);
+
+  const activeBrandName = useMemo(() => {
+    if (brandFilter === 'all') return null;
+    return brandFilterOptions.find((b) => b.id === brandFilter)?.name || null;
+  }, [brandFilter, brandFilterOptions]);
+
+  const headerMatchedZone = useMemo(
+    () => (savedPincode.length === 6 ? matchDeliveryZone(config.zones || [], { pincode: savedPincode }) : null),
+    [savedPincode, config.zones]
+  );
 
   const bagCount = cart.length;
+  const cartSubtotalEstimate = useMemo(
+    () => cart.reduce((sum, line) => sum + Number(line.unitPrice || 0) * Number(line.baseQty || 0), 0),
+    [cart]
+  );
 
   return (
     <div className="min-h-screen bg-[#FAF9F6] text-stone-900 flex flex-col">
-      {/* 3-Zone Top Header Bar (Clean single-line navigation; zero ERP references) */}
-      <header className="sticky top-0 z-40 border-b border-stone-200/80 bg-[#FAF9F6]/90 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto h-16 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-4">
-          <div className="flex items-center gap-2 sm:gap-6 min-w-0 flex-1 md:flex-initial">
+      {config.announcementEnabled && config.announcementText && !announcementDismissed && (
+        <div className="hidden md:flex bg-stone-900 text-stone-100 text-xs py-2 px-4 items-center justify-center gap-3">
+          <span className="truncate">{config.announcementText}</span>
+          <button
+            type="button"
+            onClick={() => setAnnouncementDismissed(true)}
+            aria-label="Dismiss announcement"
+            className="text-stone-300 hover:text-white shrink-0"
+          >
+            <IconX size={14} />
+          </button>
+        </div>
+      )}
+
+      {/* Top Header Bar: Clean 3-Slot Mobile Header (Logo, Search, Notification) & Desktop 3-Zone Header */}
+      <header className="sticky top-0 z-40 border-b border-stone-200/80 bg-[#FAF9F6]/95 backdrop-blur-md">
+        {/* Mobile & Smaller Devices Header (< md): ONLY Logo (branding), Search & Notification */}
+        <div className="md:hidden relative">
+          <div className="h-14 px-3 flex items-center justify-between gap-2.5">
             <button
               type="button"
-              onClick={() => setMobileMenuOpen((v) => !v)}
-              aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-              aria-expanded={mobileMenuOpen}
-              className="md:hidden h-10 w-10 rounded-lg border border-stone-200 bg-white text-stone-800 inline-flex items-center justify-center shrink-0"
+              onClick={() => navigate('/')}
+              className="flex items-center gap-2 text-left min-w-0 shrink-0 max-w-[132px]"
             >
-              {mobileMenuOpen ? <IconX size={18} /> : <IconMenu2 size={18} />}
+              <img
+                src={config.logoUrl || `${import.meta.env.BASE_URL}logo.png`}
+                alt={config.storeName || 'DecorBiz'}
+                width={32}
+                height={32}
+                decoding="async"
+                referrerPolicy="no-referrer"
+                className="h-8 w-8 rounded-lg object-cover border border-stone-200 bg-white shrink-0"
+              />
+              {config.storeName ? (
+                <span className="text-sm font-bold tracking-tight text-stone-900 truncate">
+                  {config.storeName}
+                </span>
+              ) : !configLoaded ? (
+                <span className="h-4 w-20 rounded bg-stone-200 animate-pulse inline-block" aria-label="Loading showroom" />
+              ) : (
+                <span className="text-sm font-bold tracking-tight text-stone-900 truncate">
+                  RV Tiles &amp; Decor
+                </span>
+              )}
             </button>
 
+            <div className="flex-1 min-w-0 relative">
+              <IconSearch size={14} className="absolute left-2.5 top-2.5 text-stone-400 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onFocus={() => setMobileSearchFocused(true)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  if (route.view !== 'home' && route.view !== 'catalogue') navigate('/catalogue');
+                }}
+                placeholder="Search tiles, brass..."
+                aria-label="Search showroom products"
+                className="w-full h-9 pl-8 pr-2.5 rounded-lg border border-stone-300 bg-white text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-stone-800"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMoreSheetOpen(false);
+                setMobileSearchFocused(false);
+                setNotificationsOpen(true);
+              }}
+              aria-label={
+                unreadNotifications > 0
+                  ? `Notifications (${unreadNotifications} unread)`
+                  : 'Notifications and offers'
+              }
+              className="relative min-h-11 min-w-11 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-800 inline-flex items-center justify-center shrink-0"
+            >
+              <IconBell size={18} />
+              {unreadNotifications > 0 && (
+                <span className="absolute top-1.5 right-1.5 min-w-4 h-4 px-1 rounded-full bg-stone-900 text-white text-[10px] font-bold leading-4 text-center tabular-nums">
+                  {unreadNotifications > 9 ? '9+' : unreadNotifications}
+                </span>
+              )}
+            </button>
+          </div>
+
+          {/* Mobile Quick Search Suggestions Popover */}
+          {mobileSearchFocused && (
+            <div className="border-t border-stone-200 bg-white px-3 py-2.5 space-y-2 shadow-sm">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-stone-500">
+                <span className="font-medium">Quick search &amp; filters</span>
+                <button
+                  type="button"
+                  onClick={() => setMobileSearchFocused(false)}
+                  className="text-stone-700 font-semibold"
+                >
+                  Done
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {QUICK_SEARCH_CHIPS.map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery(chip);
+                      setMobileSearchFocused(false);
+                      navigate('/catalogue');
+                    }}
+                    className="h-8 px-2.5 rounded-lg border border-stone-200 bg-stone-50 hover:bg-stone-100 text-xs font-medium text-stone-800"
+                  >
+                    {chip}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInStockOnly((v) => !v);
+                    setMobileSearchFocused(false);
+                    navigate('/catalogue');
+                  }}
+                  className={`h-8 px-2.5 rounded-lg border text-xs font-medium ${
+                    inStockOnly
+                      ? 'border-stone-900 bg-stone-900 text-white'
+                      : 'border-stone-200 bg-stone-50 text-stone-800'
+                  }`}
+                >
+                  In Stock Only
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Desktop Header (>= md) */}
+        <div className="hidden md:flex max-w-7xl mx-auto h-16 px-6 lg:px-8 items-center justify-between gap-4">
+          <div className="flex items-center gap-6 min-w-0">
             <button
               type="button"
               onClick={() => navigate('/')}
@@ -441,70 +778,60 @@ export default function StorefrontApp() {
                 className="h-8 w-8 rounded-lg object-cover border border-stone-200 bg-white shrink-0"
               />
               {config.storeName ? (
-                <span className="text-sm sm:text-base font-bold tracking-tight text-stone-900 truncate max-w-[125px] sm:max-w-[220px] md:max-w-none">
+                <span className="text-base font-bold tracking-tight text-stone-900 truncate max-w-[220px] lg:max-w-none">
                   {config.storeName}
                 </span>
               ) : !configLoaded ? (
-                <span className="h-4 w-24 sm:w-32 rounded bg-stone-200 animate-pulse inline-block" aria-label="Loading showroom" />
+                <span className="h-4 w-32 rounded bg-stone-200 animate-pulse inline-block" aria-label="Loading showroom" />
               ) : (
-                <span className="text-sm sm:text-base font-bold tracking-tight text-stone-900 truncate">
+                <span className="text-base font-bold tracking-tight text-stone-900 truncate">
                   RV Tiles &amp; Decor
                 </span>
               )}
             </button>
 
-            <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-4 text-xs font-medium text-stone-600">
+            <nav aria-label="Primary navigation" className="flex items-center gap-4 text-xs font-medium text-stone-600">
               <button
                 type="button"
                 onClick={() => {
                   setLineFilter('all');
+                  setCategoryFilter('all');
+                  setBrandFilter('all');
                   navigate('/catalogue');
                 }}
-                aria-current={route.view === 'catalogue' && lineFilter === 'all' ? 'page' : undefined}
-                className={`min-h-11 lg:min-h-0 py-2.5 px-1 inline-flex items-center hover:text-stone-900 transition-colors ${
-                  route.view === 'catalogue' && lineFilter === 'all' ? 'text-stone-900 font-semibold' : ''
+                aria-current={route.view === 'catalogue' ? 'page' : undefined}
+                className={`py-2 px-1 inline-flex items-center hover:text-stone-900 transition-colors whitespace-nowrap shrink-0 ${
+                  route.view === 'catalogue' ? 'text-stone-900 font-semibold' : ''
                 }`}
               >
                 Catalogue
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setLineFilter('tiles_slabs');
-                  navigate('/catalogue');
-                }}
-                aria-current={route.view === 'catalogue' && lineFilter === 'tiles_slabs' ? 'page' : undefined}
-                className={`min-h-11 lg:min-h-0 py-2.5 px-1 inline-flex items-center hover:text-stone-900 transition-colors ${
-                  route.view === 'catalogue' && lineFilter === 'tiles_slabs' ? 'text-stone-900 font-semibold' : ''
+                onClick={() => navigate('/brands')}
+                aria-current={route.view === 'brands' ? 'page' : undefined}
+                className={`py-2 px-1 inline-flex items-center hover:text-stone-900 transition-colors whitespace-nowrap shrink-0 ${
+                  route.view === 'brands' ? 'text-stone-900 font-semibold' : ''
                 }`}
               >
-                Tiles &amp; Slabs
+                Brands
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setLineFilter('bathware');
-                  navigate('/catalogue');
-                }}
-                aria-current={
-                  route.view === 'catalogue' && (lineFilter === 'bathware' || lineFilter === 'sanitaryware')
-                    ? 'page'
-                    : undefined
-                }
-                className={`min-h-11 lg:min-h-0 py-2.5 px-1 inline-flex items-center hover:text-stone-900 transition-colors ${
-                  route.view === 'catalogue' && (lineFilter === 'bathware' || lineFilter === 'sanitaryware')
-                    ? 'text-stone-900 font-semibold'
-                    : ''
+                onClick={() => navigate('/calculator')}
+                aria-current={route.view === 'calculator' ? 'page' : undefined}
+                className={`py-2 px-1 inline-flex items-center hover:text-stone-900 transition-colors whitespace-nowrap shrink-0 ${
+                  route.view === 'calculator' ? 'text-stone-900 font-semibold' : ''
                 }`}
               >
-                Bathware
+                Calculator
               </button>
               <button
                 type="button"
                 onClick={() => navigate('/orders')}
-                aria-current={route.view === 'orders' ? 'page' : undefined}
-                className={`min-h-11 lg:min-h-0 py-2.5 px-1 inline-flex items-center hover:text-stone-900 transition-colors ${
-                  route.view === 'orders' ? 'text-stone-900 font-semibold' : ''
+                aria-current={route.view === 'orders' || route.view === 'orderDetail' ? 'page' : undefined}
+                className={`py-2 px-1 inline-flex items-center hover:text-stone-900 transition-colors whitespace-nowrap shrink-0 ${
+                  route.view === 'orders' || route.view === 'orderDetail' ? 'text-stone-900 font-semibold' : ''
                 }`}
               >
                 My Orders
@@ -512,9 +839,9 @@ export default function StorefrontApp() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            <div className="hidden sm:block relative w-44 lg:w-52">
-              <IconSearch size={14} className="absolute left-3 top-3.5 lg:top-2.5 text-stone-400" />
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="relative w-44 lg:w-52">
+              <IconSearch size={14} className="absolute left-3 top-2.5 text-stone-400" />
               <input
                 type="search"
                 value={searchQuery}
@@ -524,37 +851,76 @@ export default function StorefrontApp() {
                 }}
                 placeholder="Search tiles, finishes..."
                 aria-label="Search products"
-                className="w-full h-11 lg:h-9 pl-8 pr-3 rounded-lg border border-stone-300 bg-white text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-stone-800"
+                className="w-full h-9 pl-8 pr-3 rounded-lg border border-stone-300 bg-white text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-stone-800"
               />
             </div>
+
+            <button
+              type="button"
+              onClick={() => setPincodePopoverOpen((v) => !v)}
+              aria-label="Delivery pin-code serviceability pre-checker"
+              aria-expanded={pincodePopoverOpen}
+              className="h-9 px-2.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-700 inline-flex items-center gap-1.5 text-xs font-medium shrink-0 whitespace-nowrap"
+            >
+              <IconMapPin size={15} className={headerMatchedZone ? 'text-emerald-700' : 'text-stone-500'} />
+              <span className="hidden xl:inline tabular-nums">
+                {savedPincode.length === 6
+                  ? headerMatchedZone
+                    ? `${savedPincode} · ${headerMatchedZone.estimated_days}d`
+                    : `${savedPincode} · Check`
+                  : 'Pin Code'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen(true)}
+              aria-label="Notifications and offers"
+              className="relative h-9 px-2.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-700 inline-flex items-center justify-center gap-1 text-xs font-medium shrink-0"
+            >
+              <IconBell size={15} />
+              {unreadNotifications > 0 && (
+                <span className="tabular-nums text-[11px] font-bold text-stone-900">{unreadNotifications}</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('/compare')}
+              aria-label="Compare products"
+              aria-current={route.view === 'compare' ? 'page' : undefined}
+              className="h-9 px-2.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-700 inline-flex items-center justify-center gap-1 text-xs font-medium shrink-0"
+            >
+              <IconScale size={15} />
+              <span className="hidden lg:inline tabular-nums">{compareIds.length}</span>
+            </button>
 
             <button
               type="button"
               onClick={() => navigate('/wishlist')}
               aria-label="Wishlist"
               aria-current={route.view === 'wishlist' ? 'page' : undefined}
-              className="h-10 w-10 sm:min-h-11 sm:min-w-11 lg:min-h-0 lg:min-w-0 lg:h-9 lg:w-auto lg:px-2.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-700 inline-flex items-center justify-center gap-1 text-xs font-medium shrink-0"
+              className="h-9 px-2.5 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-700 inline-flex items-center justify-center gap-1 text-xs font-medium shrink-0"
             >
-              <IconHeart size={16} />
-              <span className="hidden lg:inline">{wishlistIds.length}</span>
+              <IconHeart size={15} />
+              <span className="hidden lg:inline tabular-nums">{wishlistIds.length}</span>
             </button>
 
             <button
               type="button"
-              onClick={() => (customerSession ? navigate('/orders') : setAuthModalOpen(true))}
-              aria-label={customerSession ? 'Customer account and orders' : 'Sign In'}
-              className="h-10 w-10 sm:w-auto sm:min-h-11 sm:px-3 lg:min-h-0 lg:h-9 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-800 inline-flex items-center justify-center gap-1.5 text-xs font-medium shrink-0"
+              onClick={() => (customerSession ? navigate('/profile') : setAuthModalOpen(true))}
+              aria-label={customerSession ? 'Customer profile and account' : 'Sign In'}
+              aria-current={route.view === 'profile' ? 'page' : undefined}
+              className="h-9 px-3 rounded-lg border border-stone-200 bg-white hover:bg-stone-100 text-stone-800 inline-flex items-center justify-center gap-1.5 text-xs font-medium shrink-0 whitespace-nowrap"
             >
-              {customerSession ? <IconPackage size={15} /> : <IconUser size={15} />}
-              <span className="hidden sm:inline">
-                {customerSession ? customerSession.customer.full_name.split(' ')[0] : 'Sign In'}
-              </span>
+              <IconUser size={15} />
+              <span>{customerSession ? customerSession.customer.full_name.split(' ')[0] : 'Sign In'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setCartOpen(true)}
-              className="h-10 sm:min-h-11 lg:min-h-0 lg:h-9 px-2.5 sm:px-3.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white inline-flex items-center gap-1.5 sm:gap-2 text-xs font-semibold whitespace-nowrap shrink-0"
+              className="h-9 px-3.5 rounded-lg bg-stone-900 hover:bg-stone-800 text-white inline-flex items-center gap-2 text-xs font-semibold whitespace-nowrap shrink-0"
             >
               <IconShoppingBag size={15} />
               <span className="tabular-nums">Bag ({bagCount})</span>
@@ -562,80 +928,89 @@ export default function StorefrontApp() {
           </div>
         </div>
 
-        {/* Mobile Navigation & Search Drawer (< md) */}
-        {mobileMenuOpen && (
-          <div className="md:hidden border-t border-stone-200 bg-[#FAF9F6] px-4 py-3 space-y-3">
-            <div className="sm:hidden relative">
-              <IconSearch size={14} className="absolute left-3 top-3.5 text-stone-400" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  if (route.view !== 'home' && route.view !== 'catalogue') navigate('/catalogue');
+        {/* Inline Header Pin-Code Serviceability Pre-Checker Panel (Desktop) */}
+        {pincodePopoverOpen && (
+          <div className="hidden md:block border-t border-stone-200 bg-white px-4 py-3">
+            <div className="max-w-7xl mx-auto flex flex-row items-center justify-between gap-3 text-xs">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = pincodeDraft.replace(/\D/g, '').slice(0, 6);
+                  setPincodeDraft(clean);
+                  if (clean.length === 6) {
+                    setSavedPincode(clean);
+                  }
                 }}
-                placeholder="Search tiles, finishes..."
-                aria-label="Search products"
-                className="w-full h-11 pl-8 pr-3 rounded-lg border border-stone-300 bg-white text-xs text-stone-900 focus:outline-none focus:ring-2 focus:ring-stone-800"
-              />
+                className="flex flex-wrap items-center gap-2"
+              >
+                <label htmlFor="header-pincode-input" className="font-semibold text-stone-800">
+                  Check Delivery Pin Code:
+                </label>
+                <input
+                  id="header-pincode-input"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={pincodeDraft}
+                  onChange={(e) => {
+                    const clean = e.target.value.replace(/\D/g, '').slice(0, 6);
+                    setPincodeDraft(clean);
+                    if (clean.length === 6) setSavedPincode(clean);
+                  }}
+                  placeholder="6-digit PIN"
+                  className="h-8 w-28 px-2.5 rounded-lg border border-stone-300 text-xs tabular-nums"
+                />
+                <button
+                  type="submit"
+                  className="h-8 px-3 rounded-lg bg-stone-900 hover:bg-stone-800 text-white font-semibold"
+                >
+                  Check
+                </button>
+                {savedPincode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSavedPincode('');
+                      setPincodeDraft('');
+                    }}
+                    className="text-stone-500 hover:text-stone-900 underline"
+                  >
+                    Clear
+                  </button>
+                )}
+              </form>
+
+              <div className="flex items-center justify-between gap-3">
+                {savedPincode.length === 6 ? (
+                  headerMatchedZone ? (
+                    <span className="text-emerald-800 font-medium tabular-nums">
+                      Serviceable · {headerMatchedZone.zone_name} ·{' '}
+                      {Number(headerMatchedZone.delivery_charge || 0) === 0
+                        ? 'Free Delivery'
+                        : `${formatInr(headerMatchedZone.delivery_charge)} delivery`}{' '}
+                      · Est. {headerMatchedZone.estimated_days} day(s)
+                    </span>
+                  ) : (
+                    <span className="text-amber-800 font-medium">
+                      Pin {savedPincode} is outside own-vehicle dispatch zones.
+                      {config.pickupEnabled ? ' Showroom pickup available.' : ''}
+                    </span>
+                  )
+                ) : (
+                  <span className="text-stone-500">
+                    Enter your 6-digit PIN to see delivery fees and lead time across product pages.
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPincodePopoverOpen(false)}
+                  aria-label="Close pin-code checker"
+                  className="text-stone-400 hover:text-stone-800"
+                >
+                  <IconX size={15} />
+                </button>
+              </div>
             </div>
-            <nav aria-label="Mobile navigation" className="grid grid-cols-2 gap-2 text-xs font-medium text-stone-700">
-              <button
-                type="button"
-                onClick={() => {
-                  setLineFilter('all');
-                  navigate('/catalogue');
-                }}
-                aria-current={route.view === 'catalogue' && lineFilter === 'all' ? 'page' : undefined}
-                className={`min-h-11 px-3 rounded-lg border text-left ${
-                  route.view === 'catalogue' && lineFilter === 'all'
-                    ? 'border-stone-900 bg-stone-900 text-white font-semibold'
-                    : 'border-stone-200 bg-white'
-                }`}
-              >
-                Catalogue
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLineFilter('tiles_slabs');
-                  navigate('/catalogue');
-                }}
-                className={`min-h-11 px-3 rounded-lg border text-left ${
-                  route.view === 'catalogue' && lineFilter === 'tiles_slabs'
-                    ? 'border-stone-900 bg-stone-900 text-white font-semibold'
-                    : 'border-stone-200 bg-white'
-                }`}
-              >
-                Tiles &amp; Slabs
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLineFilter('bathware');
-                  navigate('/catalogue');
-                }}
-                className={`min-h-11 px-3 rounded-lg border text-left ${
-                  route.view === 'catalogue' && (lineFilter === 'bathware' || lineFilter === 'sanitaryware')
-                    ? 'border-stone-900 bg-stone-900 text-white font-semibold'
-                    : 'border-stone-200 bg-white'
-                }`}
-              >
-                Bathware
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('/orders')}
-                aria-current={route.view === 'orders' ? 'page' : undefined}
-                className={`min-h-11 px-3 rounded-lg border text-left ${
-                  route.view === 'orders'
-                    ? 'border-stone-900 bg-stone-900 text-white font-semibold'
-                    : 'border-stone-200 bg-white'
-                }`}
-              >
-                My Orders
-              </button>
-            </nav>
           </div>
         )}
       </header>
@@ -664,16 +1039,85 @@ export default function StorefrontApp() {
       ) : (
         <main className="flex-1">
           {route.view === 'product' ? (
-            <StoreProductDetail
-              slugOrId={route.slug}
-              initialItem={items.find((i) => i.online_slug === route.slug || i.id === route.slug) || null}
+            (() => {
+              const pdpItem = items.find((i) => i.online_slug === route.slug || i.id === route.slug) || null;
+              return (
+                <StoreProductDetail
+                  slugOrId={route.slug}
+                  initialItem={pdpItem}
+                  items={items}
+                  zones={config.zones}
+                  defaultPincode={savedPincode}
+                  onPincodeChange={(pin) => setSavedPincode(pin)}
+                  pickupEnabled={config.pickupEnabled}
+                  customerSession={customerSession}
+                  wishlisted={Boolean(pdpItem && wishlistIds.includes(pdpItem.id))}
+                  compared={Boolean(pdpItem && compareIds.includes(pdpItem.id))}
+                  onToggleWishlist={handleToggleWishlist}
+                  onToggleCompare={handleToggleCompare}
+                  onAddToCart={handleAddToCart}
+                  onOpenProductSlug={(slug) => navigate(`/product/${encodeURIComponent(slug)}`)}
+                  onBack={() => navigate('/catalogue')}
+                  onRequireAuth={() => setAuthModalOpen(true)}
+                />
+              );
+            })()
+          ) : route.view === 'brands' ? (
+            <StoreBrandsDirectoryView
+              brands={config.brands || []}
+              items={items}
+              onSelectBrand={(brandId) => {
+                setBrandFilter(brandId);
+                setLineFilter('all');
+                setCategoryFilter('all');
+                navigate('/catalogue');
+              }}
+              onSelectLine={(line) => {
+                setBrandFilter('all');
+                setCategoryFilter('all');
+                setLineFilter(line);
+                navigate('/catalogue');
+              }}
+              onOpenProduct={(slug) => navigate(`/product/${encodeURIComponent(slug)}`)}
+              onBackToCatalogue={() => navigate('/catalogue')}
+            />
+          ) : route.view === 'calculator' ? (
+            <StoreRoomCalculatorView
+              items={items}
               customerSession={customerSession}
-              wishlisted={Boolean(
-                items.find((i) => (i.online_slug === route.slug || i.id === route.slug) && wishlistIds.includes(i.id))
-              )}
-              onToggleWishlist={handleToggleWishlist}
-              onAddToCart={handleAddToCart}
-              onBack={() => navigate('/catalogue')}
+              onAddMultipleToCart={(lines) => {
+                setCart((prev) => lines.reduce((acc, l) => mergeStoreCartItems(acc, l), prev));
+                setCartOpen(true);
+              }}
+              onOpenProduct={(slug) => navigate(`/product/${encodeURIComponent(slug)}`)}
+              onRequireAuth={() => setAuthModalOpen(true)}
+              onBackToCatalogue={() => navigate('/catalogue')}
+            />
+          ) : route.view === 'compare' ? (
+            <StoreCompareView
+              items={items}
+              compareIds={compareIds}
+              onRemoveCompare={(id) => setCompareIds((prev) => prev.filter((x) => x !== id))}
+              onClearCompare={() => setCompareIds([])}
+              onAddToCart={(line) => {
+                handleAddToCart(line);
+                setCartOpen(true);
+              }}
+              onOpenProduct={(slug) => navigate(`/product/${encodeURIComponent(slug)}`)}
+              onBrowseCatalogue={() => navigate('/catalogue')}
+            />
+          ) : route.view === 'orderDetail' ? (
+            <StoreOrderDetailView
+              orderNumber={route.orderNumber}
+              config={config}
+              items={items}
+              customerSession={customerSession}
+              onBackToOrders={() => navigate('/orders')}
+              onOpenProduct={(slug) => navigate(`/product/${encodeURIComponent(slug)}`)}
+              onReorderItems={(lines) => {
+                setCart((prev) => lines.reduce((acc, l) => mergeStoreCartItems(acc, l), prev));
+                setCartOpen(true);
+              }}
               onRequireAuth={() => setAuthModalOpen(true)}
             />
           ) : route.view === 'wishlist' ? (
@@ -682,10 +1126,42 @@ export default function StorefrontApp() {
               wishlistIds={wishlistIds}
               onRemove={(id) => void handleToggleWishlist(id)}
               onOpenProduct={(slug) => navigate(`/product/${encodeURIComponent(slug)}`)}
+              onAddToCart={(line) => {
+                handleAddToCart(line);
+                setCartOpen(true);
+              }}
+              onBrowseCatalogue={() => {
+                setLineFilter('all');
+                setCategoryFilter('all');
+                setBrandFilter('all');
+                navigate('/catalogue');
+              }}
             />
-          ) : route.view === 'orders' ? (
+          ) : route.view === 'orders' || route.view === 'profile' ? (
             <StoreOrdersView
               customerSession={customerSession}
+              initialTab={route.view === 'profile' ? profileTabQuery : 'orders'}
+              config={config}
+              items={items}
+              wishlistIds={wishlistIds}
+              onOpenWishlist={() => navigate('/wishlist')}
+              onRemoveWishlist={(id) => void handleToggleWishlist(id)}
+              onOpenProduct={(slug) => navigate(`/product/${encodeURIComponent(slug)}`)}
+              onAddToCart={(line) => {
+                handleAddToCart(line);
+                setCartOpen(true);
+              }}
+              onOpenOrderDetail={(orderNumber) => navigate(`/orders/${encodeURIComponent(orderNumber)}`)}
+              onBrowseCatalogue={() => {
+                setLineFilter('all');
+                setCategoryFilter('all');
+                setBrandFilter('all');
+                navigate('/catalogue');
+              }}
+              onReorderItems={(lines) => {
+                setCart((prev) => lines.reduce((acc, l) => mergeStoreCartItems(acc, l), prev));
+                setCartOpen(true);
+              }}
               onRequireAuth={() => setAuthModalOpen(true)}
               onSignOut={() => setCustomerSession(null)}
               onSessionUpdate={(next) => setCustomerSession(next)}
@@ -704,126 +1180,103 @@ export default function StorefrontApp() {
             })()
           ) : (
             <>
-              {/* Hero Editorial Showcase on Home View */}
+              {/* Hero Multi-Banner Carousel on Home View */}
               {route.view === 'home' && (
                 <>
-                  <section className="relative bg-stone-900 overflow-hidden">
-                    <StoreImage
-                      src={heroImageUrl}
-                      fallbackSrc={STORE_HERO_DEFAULT_IMAGE}
-                      alt={primaryBanner?.title || 'Architectural Tiles & Bathware Showroom'}
-                      width={1600}
-                      height={640}
-                      eager
-                      skeletonClassName="bg-stone-800"
-                      className="w-full h-[380px] sm:h-[480px] object-cover opacity-75"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-r from-stone-950/80 via-stone-950/40 to-transparent flex items-center">
-                      <div className="max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8">
-                        <div className="max-w-xl space-y-4 text-white">
-                          <p className="text-xs uppercase tracking-[0.2em] text-stone-300 font-medium">
-                            Showroom Direct · Live Inventory
-                          </p>
-                          <h1 className="text-3xl sm:text-5xl font-bold tracking-tight leading-tight">
-                            {primaryBanner?.title || 'Architectural Surfaces & Sculpted Bathware'}
-                          </h1>
-                          <p className="text-sm sm:text-base text-stone-200">
-                            {primaryBanner?.subtitle ||
-                              'Order vitrified floor slabs by box or exact sq.ft coverage, artisan basins, and solid brass faucets with own-fleet zone delivery or showroom pickup.'}
-                          </p>
-                          <div className="flex flex-wrap items-center gap-3 pt-2">
-                            <button
-                              type="button"
-                              onClick={() => navigate(resolveSafeStorePath(primaryBanner?.cta_link, '/catalogue'))}
-                              className="h-11 px-6 rounded-xl bg-white text-stone-900 text-sm font-semibold inline-flex items-center gap-2 hover:bg-stone-100"
-                            >
-                              <span>{primaryBanner?.cta_label || 'Explore Collection'}</span>
-                              <IconArrowRight size={16} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => navigate('/orders')}
-                              className="h-11 px-5 rounded-xl border border-white/40 text-white text-sm font-medium hover:bg-white/10"
-                            >
-                              Track Your Order
-                            </button>
+                  <StoreHeroCarousel
+                    banners={config.banners || []}
+                    heroAutoplay={config.heroAutoplay}
+                    heroIntervalMs={config.heroIntervalMs}
+                    heroEyebrow={config.heroEyebrow}
+                    onNavigate={navigate}
+                  />
+
+                  {/* Showcase Categories Bento Strip (Configurable from ERP Online Store) */}
+                  {showcaseCards.length > 0 && (
+                    <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-5">
+                      {(config.categorySectionTitle || config.categorySectionSubtitle) && (
+                        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
+                          <div>
+                            {config.categorySectionTitle && (
+                              <h2 className="text-xl sm:text-2xl font-bold text-stone-900">
+                                {config.categorySectionTitle}
+                              </h2>
+                            )}
+                            {config.categorySectionSubtitle && (
+                              <p className="text-xs sm:text-sm text-stone-600 mt-0.5">
+                                {config.categorySectionSubtitle}
+                              </p>
+                            )}
                           </div>
                         </div>
-                      </div>
-                    </div>
-                  </section>
+                      )}
 
-                  {/* Category Bento Strip */}
-                  <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
-                    {!configLoaded && loadingCatalogue ? (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-5" aria-label="Loading collections">
-                        {[1, 2, 3].map((n) => (
-                          <div
-                            key={n}
-                            className="aspect-[4/3] rounded-2xl border border-stone-200 bg-stone-200 animate-pulse p-5 flex flex-col justify-end gap-2"
-                          >
-                            <div className="h-5 w-40 rounded bg-stone-300" />
-                            <div className="h-3.5 w-52 rounded bg-stone-300" />
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
-                        {(
-                          [
-                            {
-                              key: 'tiles_slabs',
-                              title: 'Tiles & Marble Slabs',
-                              sub: 'Order by box or room area sq.ft',
-                            },
-                            {
-                              key: 'sanitaryware',
-                              title: 'Sanitaryware & Basins',
-                              sub: 'Rimless wall-hung & counter pieces',
-                            },
-                            {
-                              key: 'faucets_cp',
-                              title: 'Solid Brass Faucets',
-                              sub: 'PVD brushed gold, matte & chrome',
-                            },
-                          ] as const
-                        ).map((cat) => {
-                          const catCount = lineCounts[cat.key] || 0;
-                          return (
-                            <button
-                              key={cat.key}
-                              type="button"
-                              onClick={() => {
-                                setLineFilter(cat.key);
-                                navigate('/catalogue');
-                              }}
-                              className="group relative aspect-[4/3] rounded-2xl overflow-hidden border border-stone-200 text-left bg-stone-100"
+                      {!configLoaded && loadingCatalogue ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-5" aria-label="Loading collections">
+                          {[1, 2, 3].map((n) => (
+                            <div
+                              key={n}
+                              className="aspect-[4/3] rounded-2xl border border-stone-200 bg-stone-200 animate-pulse p-5 flex flex-col justify-end gap-2"
                             >
-                              <StoreImage
-                                src={LINE_FALLBACK_IMAGES[cat.key]}
-                                fallbackSrc={LINE_FALLBACK_IMAGES.tiles_slabs}
-                                alt={cat.title}
-                                width={600}
-                                height={450}
-                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                              />
-                              <div className="absolute inset-0 bg-gradient-to-t from-stone-950/80 via-stone-950/20 to-transparent p-5 flex flex-col justify-end text-white">
-                                <div className="flex items-center justify-between gap-2">
-                                  <h2 className="text-lg font-bold">{cat.title}</h2>
-                                  {items.length > 0 && (
-                                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-white/15 text-white tabular-nums">
-                                      {catCount} {catCount === 1 ? 'item' : 'items'}
-                                    </span>
-                                  )}
+                              <div className="h-5 w-40 rounded bg-stone-300" />
+                              <div className="h-3.5 w-52 rounded bg-stone-300" />
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+                          {showcaseCards.map((cat) => {
+                            const catImage = cat.image_file_id
+                              ? `/api/store/files/${cat.image_file_id}`
+                              : LINE_FALLBACK_IMAGES[cat.product_line] || STORE_HERO_DEFAULT_IMAGE;
+                            const catCount = cat.category_id
+                              ? items.filter((it) => it.category_id === cat.category_id).length
+                              : lineCounts[cat.product_line] || 0;
+                            return (
+                              <button
+                                key={cat.id}
+                                type="button"
+                                onClick={() => {
+                                  if (cat.cta_link) {
+                                    navigate(resolveSafeStorePath(cat.cta_link, '/catalogue'));
+                                  } else if (cat.category_id) {
+                                    setCategoryFilter(cat.category_id);
+                                    setLineFilter('all');
+                                    navigate('/catalogue');
+                                  } else {
+                                    setCategoryFilter('all');
+                                    setLineFilter(cat.product_line || 'all');
+                                    navigate('/catalogue');
+                                  }
+                                }}
+                                className="group relative aspect-[4/3] rounded-2xl overflow-hidden border border-stone-200 text-left bg-stone-100"
+                              >
+                                <StoreImage
+                                  src={catImage}
+                                  fallbackSrc={LINE_FALLBACK_IMAGES[cat.product_line] || STORE_HERO_DEFAULT_IMAGE}
+                                  alt={cat.title}
+                                  width={600}
+                                  height={450}
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                />
+                                <div className="absolute inset-0 bg-gradient-to-t from-stone-950/85 via-stone-950/25 to-transparent p-5 flex flex-col justify-end text-white">
+                                  <h3 className="text-lg font-bold">{cat.title}</h3>
+                                  <div className="flex items-center justify-between gap-2 text-xs text-stone-200 mt-0.5">
+                                    <span className="truncate">{cat.subtitle}</span>
+                                    {items.length > 0 && (
+                                      <span className="text-[11px] font-medium text-stone-300 tabular-nums shrink-0">
+                                        {catCount} {catCount === 1 ? 'item' : 'items'}
+                                      </span>
+                                    )}
+                                  </div>
                                 </div>
-                                <p className="text-xs text-stone-200">{cat.sub}</p>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </section>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+                  )}
                 </>
               )}
 
@@ -833,11 +1286,15 @@ export default function StorefrontApp() {
                   <div>
                     {route.view === 'catalogue' ? (
                       <h1 className="text-2xl font-bold text-stone-900">
-                        {STORE_PRODUCT_LINE_LABELS[lineFilter] || 'Showroom Catalogue'}
+                        {activeBrandName
+                          ? `${activeBrandName} Collection`
+                          : activeCategoryName || STORE_PRODUCT_LINE_LABELS[lineFilter] || 'Showroom Catalogue'}
                       </h1>
                     ) : (
                       <h2 className="text-2xl font-bold text-stone-900">
-                        {STORE_PRODUCT_LINE_LABELS[lineFilter] || 'Showroom Catalogue'}
+                        {activeBrandName
+                          ? `${activeBrandName} Collection`
+                          : activeCategoryName || STORE_PRODUCT_LINE_LABELS[lineFilter] || 'Showroom Catalogue'}
                       </h2>
                     )}
                     <p className="text-xs text-stone-500 mt-0.5 tabular-nums">
@@ -846,6 +1303,57 @@ export default function StorefrontApp() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex rounded-lg border border-stone-200 bg-white p-0.5 text-xs font-medium">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBrandFilter('all');
+                          setCategoryFilter('all');
+                          setLineFilter('all');
+                          navigate('/catalogue');
+                        }}
+                        className={`h-8 px-2.5 rounded-md transition-colors ${
+                          lineFilter === 'all' && brandFilter === 'all' && categoryFilter === 'all'
+                            ? 'bg-stone-900 text-white font-semibold'
+                            : 'text-stone-600 hover:text-stone-900'
+                        }`}
+                      >
+                        All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBrandFilter('all');
+                          setCategoryFilter('all');
+                          setLineFilter('tiles_slabs');
+                          navigate('/catalogue');
+                        }}
+                        className={`h-8 px-2.5 rounded-md transition-colors ${
+                          lineFilter === 'tiles_slabs'
+                            ? 'bg-stone-900 text-white font-semibold'
+                            : 'text-stone-600 hover:text-stone-900'
+                        }`}
+                      >
+                        Tiles &amp; Slabs
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBrandFilter('all');
+                          setCategoryFilter('all');
+                          setLineFilter('bathware');
+                          navigate('/catalogue');
+                        }}
+                        className={`h-8 px-2.5 rounded-md transition-colors ${
+                          lineFilter === 'bathware' || lineFilter === 'sanitaryware'
+                            ? 'bg-stone-900 text-white font-semibold'
+                            : 'text-stone-600 hover:text-stone-900'
+                        }`}
+                      >
+                        Bathware
+                      </button>
+                    </div>
+
                     <button
                       type="button"
                       onClick={() => setShowFiltersMobile((v) => !v)}
@@ -885,6 +1393,8 @@ export default function StorefrontApp() {
                           type="button"
                           onClick={() => {
                             setLineFilter('all');
+                            setCategoryFilter('all');
+                            setBrandFilter('all');
                             setSizeFilter('all');
                             setFinishFilter('all');
                             setShadeFilter('all');
@@ -914,6 +1424,44 @@ export default function StorefrontApp() {
                           ))}
                         </select>
                       </div>
+
+                      {(config.categories || []).length > 0 && (
+                        <div>
+                          <label htmlFor="filter-category" className="block font-medium text-stone-600 mb-1">Category</label>
+                          <select
+                            id="filter-category"
+                            value={categoryFilter}
+                            onChange={(e) => setCategoryFilter(e.target.value)}
+                            className="w-full h-11 lg:h-9 px-2.5 rounded-lg border border-stone-300 bg-white"
+                          >
+                            <option value="all">All Categories</option>
+                            {(config.categories || []).map((cat) => (
+                              <option key={cat.id} value={cat.id}>
+                                {cat.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      {brandFilterOptions.length > 0 && (
+                        <div>
+                          <label htmlFor="filter-brand" className="block font-medium text-stone-600 mb-1">Brand</label>
+                          <select
+                            id="filter-brand"
+                            value={brandFilter}
+                            onChange={(e) => setBrandFilter(e.target.value)}
+                            className="w-full h-11 lg:h-9 px-2.5 rounded-lg border border-stone-300 bg-white"
+                          >
+                            <option value="all">All Brands</option>
+                            {brandFilterOptions.map((brand) => (
+                              <option key={brand.id} value={brand.id}>
+                                {brand.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
 
                       <div>
                         <label htmlFor="filter-size" className="block font-medium text-stone-600 mb-1">Size / Dimensions</label>
@@ -1047,6 +1595,8 @@ export default function StorefrontApp() {
                       (() => {
                         const hasSubFilters =
                           lineFilter !== 'all' ||
+                          categoryFilter !== 'all' ||
+                          brandFilter !== 'all' ||
                           sizeFilter !== 'all' ||
                           finishFilter !== 'all' ||
                           shadeFilter !== 'all' ||
@@ -1074,6 +1624,8 @@ export default function StorefrontApp() {
                                   type="button"
                                   onClick={() => {
                                     setLineFilter('all');
+                                    setCategoryFilter('all');
+                                    setBrandFilter('all');
                                     setSizeFilter('all');
                                     setFinishFilter('all');
                                     setShadeFilter('all');
@@ -1091,6 +1643,8 @@ export default function StorefrontApp() {
                                   type="button"
                                   onClick={() => {
                                     setLineFilter('all');
+                                    setCategoryFilter('all');
+                                    setBrandFilter('all');
                                     setSizeFilter('all');
                                     setFinishFilter('all');
                                     setShadeFilter('all');
@@ -1109,99 +1663,133 @@ export default function StorefrontApp() {
                         );
                       })()
                     ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                        {filteredItems.map((item) => {
-                          const sizeLabel = getItemSizeLabel(item);
-                          const wished = wishlistIds.includes(item.id);
-                          const fallbackSrc =
-                            LINE_FALLBACK_IMAGES[item.product_line] || LINE_FALLBACK_IMAGES.tiles_slabs;
-                          return (
-                            <article
-                              key={item.id}
-                              className="group rounded-2xl border border-stone-200 bg-white overflow-hidden flex flex-col hover:border-stone-400 transition-colors"
+                      <div className="space-y-6">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                          {visibleItems.map((item) => {
+                            const sizeLabel = getItemSizeLabel(item);
+                            const wished = wishlistIds.includes(item.id);
+                            const compared = compareIds.includes(item.id);
+                            const fallbackSrc =
+                              LINE_FALLBACK_IMAGES[item.product_line] || LINE_FALLBACK_IMAGES.tiles_slabs;
+                            return (
+                              <article
+                                key={item.id}
+                                className="group rounded-2xl border border-stone-200 bg-white overflow-hidden flex flex-col hover:border-stone-400 transition-colors"
+                              >
+                                <div className="relative aspect-[4/3] bg-stone-100 overflow-hidden">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      navigate(`/product/${encodeURIComponent(item.online_slug)}`)
+                                    }
+                                    className="w-full h-full block"
+                                  >
+                                    <StoreImage
+                                      src={getProductImageSrc(item)}
+                                      fallbackSrc={fallbackSrc}
+                                      alt={item.name}
+                                      width={600}
+                                      height={450}
+                                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                    />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleCompare(item.id)}
+                                    aria-label={compared ? 'Remove from comparison' : 'Add to comparison'}
+                                    aria-pressed={compared}
+                                    title={compared ? 'In comparison' : 'Compare specs'}
+                                    className={`absolute top-3 left-3 min-w-11 min-h-11 lg:min-w-0 lg:min-h-0 lg:w-8 lg:h-8 rounded-full border flex items-center justify-center transition-colors ${
+                                      compared
+                                        ? 'bg-stone-900 border-stone-900 text-white'
+                                        : 'bg-white/90 border-stone-200 text-stone-700 hover:bg-white'
+                                    }`}
+                                  >
+                                    <IconScale size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleToggleWishlist(item.id)}
+                                    aria-label="Save to wishlist"
+                                    className="absolute top-3 right-3 min-w-11 min-h-11 lg:min-w-0 lg:min-h-0 lg:w-8 lg:h-8 rounded-full bg-white/90 border border-stone-200 flex items-center justify-center text-stone-700 hover:bg-white"
+                                  >
+                                    {wished ? (
+                                      <IconHeartFilled size={15} className="text-rose-600" />
+                                    ) : (
+                                      <IconHeart size={15} />
+                                    )}
+                                  </button>
+                                </div>
+
+                                <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                                  <div className="space-y-1">
+                                    <div className="flex items-center justify-between gap-2 text-[11px] text-stone-500 uppercase">
+                                      <span>{item.brand_name || STORE_PRODUCT_LINE_LABELS[item.product_line]}</span>
+                                      {sizeLabel && <span className="truncate">{sizeLabel}</span>}
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        navigate(`/product/${encodeURIComponent(item.online_slug)}`)
+                                      }
+                                      className="text-sm font-semibold text-stone-900 text-left hover:underline line-clamp-2"
+                                    >
+                                      {item.name}
+                                    </button>
+                                    {Number(item.review_count || 0) > 0 && (
+                                      <div className="inline-flex items-center gap-1 text-[11px] text-amber-600 font-medium">
+                                        <IconStarFilled size={12} />
+                                        <span className="tabular-nums">
+                                          {item.avg_rating} ({item.review_count})
+                                        </span>
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center justify-between pt-2.5 border-t border-stone-100">
+                                    <div>
+                                      <div className="text-base font-bold text-stone-900 tabular-nums">
+                                        {formatInr(item.effective_price)}
+                                      </div>
+                                      <div className="text-[11px] text-stone-500">
+                                        per {item.base_unit_code} ·{' '}
+                                        <span className={item.in_stock ? 'text-emerald-700' : 'text-red-600'}>
+                                          {item.in_stock ? 'In Stock' : 'Out of Stock'}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        navigate(`/product/${encodeURIComponent(item.online_slug)}`)
+                                      }
+                                      className="h-9 px-3.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold"
+                                    >
+                                      Select
+                                    </button>
+                                  </div>
+                                </div>
+                              </article>
+                            );
+                          })}
+                        </div>
+
+                        {(visibleItems.length < filteredItems.length || items.length < catalogueTotal) && (
+                          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-white px-5 py-4">
+                            <p className="text-xs text-stone-600 tabular-nums">
+                              Showing {visibleItems.length} of {filteredItems.length} matching products
+                              {catalogueTotal > items.length ? ` (${items.length} of ${catalogueTotal} published SKUs loaded)` : ''}
+                            </p>
+                            <button
+                              type="button"
+                              disabled={loadingMoreCatalogue}
+                              onClick={() => void handleLoadMoreCatalogue()}
+                              className="h-10 px-5 rounded-xl border border-stone-300 bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold disabled:opacity-60"
                             >
-                              <div className="relative aspect-[4/3] bg-stone-100 overflow-hidden">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    navigate(`/product/${encodeURIComponent(item.online_slug)}`)
-                                  }
-                                  className="w-full h-full block"
-                                >
-                                  <StoreImage
-                                    src={getProductImageSrc(item)}
-                                    fallbackSrc={fallbackSrc}
-                                    alt={item.name}
-                                    width={600}
-                                    height={450}
-                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                                  />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleToggleWishlist(item.id)}
-                                  aria-label="Save to wishlist"
-                                  className="absolute top-3 right-3 min-w-11 min-h-11 lg:min-w-0 lg:min-h-0 lg:w-8 lg:h-8 rounded-full bg-white/90 border border-stone-200 flex items-center justify-center text-stone-700 hover:bg-white"
-                                >
-                                  {wished ? (
-                                    <IconHeartFilled size={15} className="text-rose-600" />
-                                  ) : (
-                                    <IconHeart size={15} />
-                                  )}
-                                </button>
-                              </div>
-
-                              <div className="p-4 flex-1 flex flex-col justify-between gap-3">
-                                <div className="space-y-1">
-                                  <div className="flex items-center justify-between gap-2 text-[11px] text-stone-500 uppercase">
-                                    <span>{item.brand_name || STORE_PRODUCT_LINE_LABELS[item.product_line]}</span>
-                                    {sizeLabel && <span className="truncate">{sizeLabel}</span>}
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      navigate(`/product/${encodeURIComponent(item.online_slug)}`)
-                                    }
-                                    className="text-sm font-semibold text-stone-900 text-left hover:underline line-clamp-2"
-                                  >
-                                    {item.name}
-                                  </button>
-                                  {Number(item.review_count || 0) > 0 && (
-                                    <div className="inline-flex items-center gap-1 text-[11px] text-amber-600 font-medium">
-                                      <IconStarFilled size={12} />
-                                      <span className="tabular-nums">
-                                        {item.avg_rating} ({item.review_count})
-                                      </span>
-                                    </div>
-                                  )}
-                                </div>
-
-                                <div className="flex items-center justify-between pt-2.5 border-t border-stone-100">
-                                  <div>
-                                    <div className="text-base font-bold text-stone-900 tabular-nums">
-                                      {formatInr(item.effective_price)}
-                                    </div>
-                                    <div className="text-[11px] text-stone-500">
-                                      per {item.base_unit_code} ·{' '}
-                                      <span className={item.in_stock ? 'text-emerald-700' : 'text-red-600'}>
-                                        {item.in_stock ? 'In Stock' : 'Out of Stock'}
-                                      </span>
-                                    </div>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      navigate(`/product/${encodeURIComponent(item.online_slug)}`)
-                                    }
-                                    className="h-9 px-3.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold"
-                                  >
-                                    Select
-                                  </button>
-                                </div>
-                              </div>
-                            </article>
-                          );
-                        })}
+                              {loadingMoreCatalogue ? 'Loading More...' : 'Load More Products'}
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1213,7 +1801,7 @@ export default function StorefrontApp() {
       )}
 
       {/* Clean Customer-Facing Showroom Footer (ZERO links to ERP) */}
-      <footer className="border-t border-stone-200 bg-white mt-12 pb-20">
+      <footer className="border-t border-stone-200 bg-white mt-12 pb-24 md:pb-12">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 grid grid-cols-1 md:grid-cols-3 gap-8 text-xs text-stone-600">
           <div className="space-y-2">
             {config.storeName ? (
@@ -1266,10 +1854,38 @@ export default function StorefrontApp() {
               ))}
               <button
                 type="button"
+                onClick={() => navigate('/brands')}
+                className="text-left min-h-11 lg:min-h-0 py-2.5 lg:py-0.5 hover:text-stone-900 hover:underline"
+              >
+                Brands &amp; Collections
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/calculator')}
+                className="text-left min-h-11 lg:min-h-0 py-2.5 lg:py-0.5 hover:text-stone-900 hover:underline"
+              >
+                Room Tile Calculator
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/compare')}
+                className="text-left min-h-11 lg:min-h-0 py-2.5 lg:py-0.5 hover:text-stone-900 hover:underline"
+              >
+                Compare Products
+              </button>
+              <button
+                type="button"
                 onClick={() => navigate('/orders')}
                 className="text-left min-h-11 lg:min-h-0 py-2.5 lg:py-0.5 hover:text-stone-900 hover:underline"
               >
                 Order Status & History
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/profile')}
+                className="text-left min-h-11 lg:min-h-0 py-2.5 lg:py-0.5 hover:text-stone-900 hover:underline"
+              >
+                My Account &amp; Profile
               </button>
             </div>
           </div>
@@ -1283,6 +1899,421 @@ export default function StorefrontApp() {
           </div>
         </div>
       </footer>
+
+      {/* Desktop Compare Shortlist Floating Bar (Mobile uses More sheet to keep 5-tab bar uncluttered) */}
+      {compareIds.length > 0 && route.view !== 'compare' && !cartOpen && !authModalOpen && !moreSheetOpen && !notificationsOpen && (
+        <div className="hidden md:flex fixed bottom-5 left-5 z-30 rounded-2xl border border-stone-300 bg-stone-900 text-white px-4 py-2.5 shadow-lg items-center gap-3 text-xs">
+          <IconScale size={15} className="shrink-0" />
+          <span className="font-medium tabular-nums">
+            {compareIds.length}/4 shortlisted
+          </span>
+          <button
+            type="button"
+            onClick={() => navigate('/compare')}
+            className="h-8 px-3 rounded-lg bg-white text-stone-900 font-semibold hover:bg-stone-100"
+          >
+            Compare
+          </button>
+          <button
+            type="button"
+            onClick={() => setCompareIds([])}
+            aria-label="Clear compare shortlist"
+            className="text-stone-300 hover:text-white"
+          >
+            <IconX size={14} />
+          </button>
+        </div>
+      )}
+
+      {/* Mobile "More" Bottom Sheet Drawer (< md) */}
+      {moreSheetOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 flex flex-col justify-end"
+          role="dialog"
+          aria-modal="true"
+          aria-label="More storefront options"
+        >
+          <button
+            type="button"
+            onClick={() => setMoreSheetOpen(false)}
+            aria-label="Close more menu backdrop"
+            className="flex-1 bg-stone-950/45 backdrop-blur-[2px]"
+          />
+          <div className="rounded-t-3xl bg-[#FAF9F6] border-t border-stone-200 max-h-[82vh] overflow-y-auto px-4 pb-8 pt-2 shadow-2xl space-y-5">
+            <div className="w-10 h-1.5 bg-stone-300 rounded-full mx-auto my-1" />
+
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-stone-900">Showroom Menu &amp; Tools</h2>
+                <p className="text-[11px] text-stone-500">Collections, delivery pin check, calculator &amp; info</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMoreSheetOpen(false)}
+                aria-label="Close more menu"
+                className="min-h-11 min-w-11 rounded-lg border border-stone-200 bg-white text-stone-700 inline-flex items-center justify-center"
+              >
+                <IconX size={16} />
+              </button>
+            </div>
+
+            {/* Pin-Code Delivery Pre-Checker inside More sheet */}
+            <div className="rounded-2xl border border-stone-200 bg-white p-4 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-stone-900 inline-flex items-center gap-1.5">
+                  <IconMapPin size={15} className={headerMatchedZone ? 'text-emerald-700' : 'text-stone-500'} />
+                  <span>Delivery Pin-Code Checker</span>
+                </span>
+                {savedPincode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSavedPincode('');
+                      setPincodeDraft('');
+                    }}
+                    className="text-stone-500 hover:text-stone-900 underline"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = pincodeDraft.replace(/\D/g, '').slice(0, 6);
+                  setPincodeDraft(clean);
+                  if (clean.length === 6) setSavedPincode(clean);
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={pincodeDraft}
+                  onChange={(e) => {
+                    const clean = e.target.value.replace(/\D/g, '').slice(0, 6);
+                    setPincodeDraft(clean);
+                    if (clean.length === 6) setSavedPincode(clean);
+                  }}
+                  placeholder="Enter 6-digit PIN"
+                  aria-label="Delivery pin code"
+                  className="flex-1 h-10 px-3 rounded-lg border border-stone-300 bg-white text-xs tabular-nums"
+                />
+                <button
+                  type="submit"
+                  className="h-10 px-4 rounded-lg bg-stone-900 text-white font-semibold"
+                >
+                  Check
+                </button>
+              </form>
+              {savedPincode.length === 6 && (
+                <p className={`text-[11px] font-medium tabular-nums ${headerMatchedZone ? 'text-emerald-800' : 'text-amber-800'}`}>
+                  {headerMatchedZone
+                    ? `Serviceable · ${headerMatchedZone.zone_name} · ${
+                        Number(headerMatchedZone.delivery_charge || 0) === 0
+                          ? 'Free Delivery'
+                          : `${formatInr(headerMatchedZone.delivery_charge)} delivery`
+                      } · Est. ${headerMatchedZone.estimated_days} day(s)`
+                    : `Pin ${savedPincode} is outside own-vehicle dispatch zones.${
+                        config.pickupEnabled ? ' Showroom pickup available.' : ''
+                      }`}
+                </p>
+              )}
+            </div>
+
+            {/* Collections & Tools Grid */}
+            <div className="space-y-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500 px-0.5">
+                Collections &amp; Tools
+              </p>
+              <div className="grid grid-cols-2 gap-2 text-xs font-medium">
+                <button
+                  type="button"
+                  onClick={() => navigate('/brands')}
+                  className="min-h-11 px-3 rounded-xl border border-stone-200 bg-white text-left text-stone-800 hover:border-stone-400"
+                >
+                  Brands &amp; Collections
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/calculator')}
+                  className="min-h-11 px-3 rounded-xl border border-stone-200 bg-white text-left text-stone-800 hover:border-stone-400 inline-flex items-center gap-1.5"
+                >
+                  <IconCalculator size={14} className="text-stone-500 shrink-0" />
+                  <span>Tile Calculator</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBrandFilter('all');
+                    setCategoryFilter('all');
+                    setLineFilter('tiles_slabs');
+                    navigate('/catalogue');
+                  }}
+                  className="min-h-11 px-3 rounded-xl border border-stone-200 bg-white text-left text-stone-800 hover:border-stone-400"
+                >
+                  Tiles &amp; Slabs
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBrandFilter('all');
+                    setCategoryFilter('all');
+                    setLineFilter('bathware');
+                    navigate('/catalogue');
+                  }}
+                  className="min-h-11 px-3 rounded-xl border border-stone-200 bg-white text-left text-stone-800 hover:border-stone-400"
+                >
+                  Bathware &amp; Faucets
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/compare')}
+                  className="min-h-11 px-3 rounded-xl border border-stone-200 bg-white text-left text-stone-800 hover:border-stone-400 inline-flex items-center justify-between gap-1.5"
+                >
+                  <span>Compare Specs</span>
+                  <span className="tabular-nums text-stone-500">{compareIds.length}/4</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/orders')}
+                  className="min-h-11 px-3 rounded-xl border border-stone-200 bg-white text-left text-stone-800 hover:border-stone-400"
+                >
+                  My Orders &amp; Track
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMoreSheetOpen(false);
+                    setNotificationsOpen(true);
+                  }}
+                  className="min-h-11 px-3 rounded-xl border border-stone-200 bg-white text-left text-stone-800 hover:border-stone-400 inline-flex items-center justify-between gap-1.5"
+                >
+                  <span>Offers &amp; Alerts</span>
+                  {unreadNotifications > 0 && (
+                    <span className="tabular-nums font-semibold text-stone-900">{unreadNotifications}</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate(customerSession ? '/profile?tab=saved' : '/wishlist')}
+                  className="min-h-11 px-3 rounded-xl border border-stone-200 bg-white text-left text-stone-800 hover:border-stone-400 inline-flex items-center justify-between gap-1.5"
+                >
+                  <span>Saved Bookmarks</span>
+                  <span className="tabular-nums text-stone-500">{wishlistIds.length}</span>
+                </button>
+              </div>
+            </div>
+
+            {(config.pages || []).length > 0 && (
+              <div className="space-y-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-stone-500 px-0.5">
+                  Showroom Information
+                </p>
+                <div className="rounded-2xl border border-stone-200 bg-white divide-y divide-stone-100">
+                  {(config.pages || []).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => navigate(`/page/${encodeURIComponent(p.slug)}`)}
+                      className="w-full min-h-11 px-4 text-left text-xs font-medium text-stone-800 hover:bg-stone-50"
+                    >
+                      {p.title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {(config.phone || config.email || config.address) && (
+              <div className="rounded-2xl border border-stone-200 bg-white p-4 space-y-1.5 text-xs text-stone-600">
+                <p className="font-semibold text-stone-900">{config.storeName || 'Showroom Contact'}</p>
+                {config.address && <p>{config.address}</p>}
+                <div className="flex flex-wrap gap-4 pt-1">
+                  {config.phone && (
+                    <a href={`tel:${config.phone}`} className="font-medium text-stone-900 underline">
+                      {config.phone}
+                    </a>
+                  )}
+                  {config.email && (
+                    <a href={`mailto:${config.email}`} className="font-medium text-stone-900 underline">
+                      {config.email}
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 5-Tab Mobile Bottom Navigation (< md): Home · Catalogue · Bag · Profile · More */}
+      {config.onlineStoreEnabled && (
+        <nav
+          aria-label="Mobile bottom navigation"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t border-stone-200/90 bg-[#FAF9F6]/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
+        >
+          <div className="grid grid-cols-5 h-[60px] items-center">
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              aria-current={route.view === 'home' && !moreSheetOpen && !cartOpen ? 'page' : undefined}
+              className={`min-h-11 flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors ${
+                route.view === 'home' && !moreSheetOpen && !cartOpen
+                  ? 'text-stone-900 font-semibold'
+                  : 'text-stone-500 font-medium'
+              }`}
+            >
+              <IconHome size={20} stroke={route.view === 'home' && !moreSheetOpen && !cartOpen ? 2.2 : 1.75} />
+              <span className="leading-none">Home</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setLineFilter('all');
+                setCategoryFilter('all');
+                setBrandFilter('all');
+                navigate('/catalogue');
+              }}
+              aria-current={
+                (route.view === 'catalogue' || route.view === 'product' || route.view === 'brands') &&
+                !moreSheetOpen &&
+                !cartOpen
+                  ? 'page'
+                  : undefined
+              }
+              className={`min-h-11 flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors ${
+                (route.view === 'catalogue' || route.view === 'product' || route.view === 'brands') &&
+                !moreSheetOpen &&
+                !cartOpen
+                  ? 'text-stone-900 font-semibold'
+                  : 'text-stone-500 font-medium'
+              }`}
+            >
+              <IconLayoutGrid
+                size={20}
+                stroke={
+                  (route.view === 'catalogue' || route.view === 'product' || route.view === 'brands') &&
+                  !moreSheetOpen &&
+                  !cartOpen
+                    ? 2.2
+                    : 1.75
+                }
+              />
+              <span className="leading-none">Catalogue</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMoreSheetOpen(false);
+                setNotificationsOpen(false);
+                setCartOpen(true);
+              }}
+              aria-label={`Shopping Bag (${bagCount} items${cartSubtotalEstimate > 0 ? `, ${formatInr(cartSubtotalEstimate)}` : ''})`}
+              className={`relative min-h-11 flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors ${
+                cartOpen ? 'text-stone-900 font-semibold' : 'text-stone-500 font-medium'
+              }`}
+            >
+              <span className="relative inline-flex">
+                <IconShoppingBag size={20} stroke={cartOpen ? 2.2 : 1.75} />
+                {bagCount > 0 && (
+                  <span className="absolute -top-1.5 -right-2.5 min-w-4 h-4 px-1 rounded-full bg-stone-900 text-white text-[10px] font-bold leading-4 text-center tabular-nums">
+                    {bagCount > 99 ? '99+' : bagCount}
+                  </span>
+                )}
+              </span>
+              <span className="leading-none">Bag</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('/profile')}
+              aria-current={
+                (route.view === 'profile' ||
+                  route.view === 'orders' ||
+                  route.view === 'orderDetail' ||
+                  route.view === 'wishlist') &&
+                !moreSheetOpen &&
+                !cartOpen
+                  ? 'page'
+                  : undefined
+              }
+              className={`min-h-11 flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors ${
+                (route.view === 'profile' ||
+                  route.view === 'orders' ||
+                  route.view === 'orderDetail' ||
+                  route.view === 'wishlist') &&
+                !moreSheetOpen &&
+                !cartOpen
+                  ? 'text-stone-900 font-semibold'
+                  : 'text-stone-500 font-medium'
+              }`}
+            >
+              <IconUser
+                size={20}
+                stroke={
+                  (route.view === 'profile' ||
+                    route.view === 'orders' ||
+                    route.view === 'orderDetail' ||
+                    route.view === 'wishlist') &&
+                  !moreSheetOpen &&
+                  !cartOpen
+                    ? 2.2
+                    : 1.75
+                }
+              />
+              <span className="leading-none truncate max-w-[64px]">
+                {customerSession ? customerSession.customer.full_name.split(' ')[0] : 'Profile'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setCartOpen(false);
+                setNotificationsOpen(false);
+                setMoreSheetOpen((v) => !v);
+              }}
+              aria-expanded={moreSheetOpen}
+              className={`min-h-11 flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors ${
+                moreSheetOpen ||
+                route.view === 'calculator' ||
+                route.view === 'compare' ||
+                route.view === 'page'
+                  ? 'text-stone-900 font-semibold'
+                  : 'text-stone-500 font-medium'
+              }`}
+            >
+              <IconDots
+                size={20}
+                stroke={
+                  moreSheetOpen ||
+                  route.view === 'calculator' ||
+                  route.view === 'compare' ||
+                  route.view === 'page'
+                    ? 2.2
+                    : 1.75
+                }
+              />
+              <span className="leading-none">More</span>
+            </button>
+          </div>
+        </nav>
+      )}
+
+      <StoreNotificationsDrawer
+        open={notificationsOpen}
+        onClose={() => setNotificationsOpen(false)}
+        config={config}
+        items={items}
+        customerSession={customerSession}
+        onNavigate={navigate}
+        onRequireAuth={() => setAuthModalOpen(true)}
+        onUnreadCountChange={setUnreadNotifications}
+      />
 
       <StoreAuthModal
         open={authModalOpen}
@@ -1310,8 +2341,12 @@ export default function StorefrontApp() {
         config={config}
         cart={cart}
         customerSession={customerSession}
+        defaultPincode={savedPincode}
         onUpdateQty={(key, nextBaseQty) =>
           setCart((prev) => updateStoreCartItemQty(prev, key, nextBaseQty))
+        }
+        onUpdateLine={(key, next) =>
+          setCart((prev) => updateStoreCartTileLine(prev, key, next))
         }
         onRemoveItem={(key) => setCart((prev) => prev.filter((c) => c.key !== key))}
         onClearCart={() => setCart([])}
@@ -1323,7 +2358,7 @@ export default function StorefrontApp() {
         <StoreAiAssistant
           storeName={config.storeName || 'RV Tiles & Decor'}
           items={items}
-          hidden={cartOpen || authModalOpen || mobileMenuOpen}
+          hidden={cartOpen || authModalOpen || moreSheetOpen || notificationsOpen}
           onOpenProductSlug={(slug) => navigate(`/product/${encodeURIComponent(slug)}`)}
           onOpenPageSlug={(slug) => navigate(`/page/${encodeURIComponent(slug)}`)}
           onAddToCart={handleAddToCart}

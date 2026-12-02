@@ -1016,6 +1016,16 @@ export function NewPurchaseScreen({
         });
         if (error) throw error;
         const posted = data as PurchaseBillRecord;
+        if (session?.access_token) {
+          const itemIds = Array.from(new Set(lines.map((l) => l.item.id).filter(Boolean)));
+          if (itemIds.length > 0) {
+            void erpFetch('/api/erp/store-admin/stock-alerts/dispatch', session.access_token, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ itemIds }),
+            }).catch(() => {});
+          }
+        }
         showToast(
           language === 'hi'
             ? `${posted.purchase_number} दर्ज किया गया।`

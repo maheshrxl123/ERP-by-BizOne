@@ -116,19 +116,19 @@ export function getErpAuthHeaders(
   return headers;
 }
 
-let sessionRefresher: (() => Promise<string | null>) | null = null;
+let sessionRefresher: ((failedToken?: string | null) => Promise<string | null>) | null = null;
 let pendingRefreshPromise: Promise<string | null> | null = null;
 
 export function registerSessionRefresher(
-  refresher: (() => Promise<string | null>) | null
+  refresher: ((failedToken?: string | null) => Promise<string | null>) | null
 ): void {
   sessionRefresher = refresher;
 }
 
-async function refreshSessionTokenOnce(): Promise<string | null> {
+async function refreshSessionTokenOnce(failedToken?: string | null): Promise<string | null> {
   if (!sessionRefresher) return null;
   if (!pendingRefreshPromise) {
-    pendingRefreshPromise = sessionRefresher().finally(() => {
+    pendingRefreshPromise = sessionRefresher(failedToken).finally(() => {
       pendingRefreshPromise = null;
     });
   }
@@ -146,7 +146,7 @@ export async function erpFetch(
 
   if (response.status === 401 && sessionRefresher && !init.signal?.aborted) {
     try {
-      const freshToken = await refreshSessionTokenOnce();
+      const freshToken = await refreshSessionTokenOnce(accessToken);
       if (freshToken && freshToken !== accessToken) {
         const retryHeaders = getErpAuthHeaders(freshToken, init.headers);
         response = await fetch(url, { ...init, headers: retryHeaders });

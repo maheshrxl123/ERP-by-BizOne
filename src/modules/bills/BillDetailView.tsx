@@ -14,6 +14,7 @@ import {
 } from '@tabler/icons-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../../app/AppProvider';
+import { buildBillShareUrl } from '../../core/billShare';
 import { copyToClipboard, formatDate, formatINR } from '../../core/format';
 import { amountInWordsINR } from '../../core/money';
 import { hasCapability } from '../../core/permissions';
@@ -730,7 +731,7 @@ export function BillDetailView({
             </button>
           </div>
           {shareLinks.slice(0, 3).map((link) => {
-            const url = `${window.location.origin}/?share=${encodeURIComponent(link.token)}`;
+            const url = buildBillShareUrl(window.location.origin, link.token);
             return (
               <div key={link.id} className="flex items-center justify-between gap-2">
                 <span className="font-mono truncate text-[var(--text-muted)]">{url}</span>

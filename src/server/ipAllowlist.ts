@@ -53,9 +53,85 @@ export interface IpAccessEvaluationResult {
   reason: 'public_path' | 'env_bypass' | 'break_glass_token' | 'loopback' | 'break_glass_ip' | 'allowlist_empty' | 'allowlist_match' | 'blocked';
 }
 
+function normalizeIp(rawIp: string): string {
+  let ip = String(rawIp || '').trim();
+  if (!ip) return '';
+  if (ip.toLowerCase().startsWith('::ffff:')) {
+    const mapped = ip.slice(7);
+    if (parseIpv4ToUint32(mapped) !== null) {
+      ip = mapped;
+    }
+  }
+  return ip.toLowerCase();
+}
+
+function parseIpv4ToUint32(ip: string): number | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let num = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const oct = Number(part);
+    if (!Number.isInteger(oct) || oct < 0 || oct > 255) return null;
+    num = ((num << 8) | oct) >>> 0;
+  }
+  return num >>> 0;
+}
+
+function isIpv4InCidr(ipNum: number, networkNum: number, prefixLen: number): boolean {
+  if (prefixLen === 0) return true;
+  const mask = (0xffffffff << (32 - prefixLen)) >>> 0;
+  return (ipNum & mask) >>> 0 === (networkNum & mask) >>> 0;
+}
+
+function isLoopbackOrPrivateIp(rawIp: string): boolean {
+  const ip = normalizeIp(rawIp);
+  if (!ip) return false;
+  if (ip === '127.0.0.1' || ip === '::1' || ip === 'localhost' || ip === '::ffff:127.0.0.1') {
+    return true;
+  }
+  const num = parseIpv4ToUint32(ip);
+  if (num === null) return false;
+
+  // 127.0.0.0/8 (loopback)
+  if (isIpv4InCidr(num, 0x7f000000, 8)) return true;
+  // 10.0.0.0/8 (RFC1918)
+  if (isIpv4InCidr(num, 0x0a000000, 8)) return true;
+  // 172.16.0.0/12 (RFC1918: 172.16.0.0 - 172.31.255.255)
+  if (isIpv4InCidr(num, 0xac100000, 12)) return true;
+  // 192.168.0.0/16 (RFC1918)
+  if (isIpv4InCidr(num, 0xc0a80000, 16)) return true;
+  // 100.64.0.0/10 (RFC6598 CGNAT / Tailscale: 100.64.0.0 - 100.127.255.255)
+  if (isIpv4InCidr(num, 0x64400000, 10)) return true;
+
+  return false;
+}
+
+function matchesAllowlistEntry(clientIp: string, entry: string): boolean {
+  const normClient = normalizeIp(clientIp);
+  const normEntry = normalizeIp(entry);
+  if (!normClient || !normEntry) return false;
+  if (normClient === normEntry) return true;
+
+  const slashIdx = normEntry.indexOf('/');
+  if (slashIdx <= 0) return false;
+
+  const netStr = normEntry.slice(0, slashIdx).trim();
+  const prefixStr = normEntry.slice(slashIdx + 1).trim();
+  if (!/^\d{1,2}$/.test(prefixStr)) return false;
+  const prefixLen = Number(prefixStr);
+  if (prefixLen < 1 || prefixLen > 32) return false;
+
+  const clientNum = parseIpv4ToUint32(normClient);
+  const netNum = parseIpv4ToUint32(netStr);
+  if (clientNum === null || netNum === null) return false;
+
+  return isIpv4InCidr(clientNum, netNum, prefixLen);
+}
+
 export function evaluateIpAccess(input: IpAccessEvaluationInput): IpAccessEvaluationResult {
   const isErpRequest = isErpRequestPath(input.path);
-  const clientIp = input.clientIp.trim() || '127.0.0.1';
+  const clientIp = normalizeIp(input.clientIp) || '127.0.0.1';
 
   if (!isErpRequest) {
     return { allowed: true, isErpRequest: false, clientIp, reason: 'public_path' };
@@ -73,34 +149,23 @@ export function evaluateIpAccess(input: IpAccessEvaluationInput): IpAccessEvalua
     return { allowed: true, isErpRequest: true, clientIp, reason: 'break_glass_token' };
   }
 
-  if (
-    ['127.0.0.1', '::1', 'localhost', '::ffff:127.0.0.1'].includes(clientIp) ||
-    clientIp.startsWith('10.') ||
-    clientIp.startsWith('192.168.') ||
-    clientIp.startsWith('172.16.') ||
-    clientIp.startsWith('172.17.') ||
-    clientIp.startsWith('172.18.') ||
-    clientIp.startsWith('172.19.') ||
-    clientIp.startsWith('172.2') ||
-    clientIp.startsWith('172.3') ||
-    clientIp.startsWith('100.')
-  ) {
+  if (isLoopbackOrPrivateIp(clientIp)) {
     return { allowed: true, isErpRequest: true, clientIp, reason: 'loopback' };
   }
 
-  if (input.breakGlassIpEnv && clientIp === input.breakGlassIpEnv.trim()) {
+  if (input.breakGlassIpEnv && clientIp === normalizeIp(input.breakGlassIpEnv)) {
     return { allowed: true, isErpRequest: true, clientIp, reason: 'break_glass_ip' };
   }
 
   const normalizedList = Array.isArray(input.allowedIps)
-    ? input.allowedIps.map((ip) => String(ip).trim()).filter(Boolean)
+    ? input.allowedIps.map((ip) => normalizeIp(String(ip))).filter(Boolean)
     : [];
 
   if (normalizedList.length === 0 || normalizedList.includes('*') || normalizedList.includes('0.0.0.0')) {
     return { allowed: true, isErpRequest: true, clientIp, reason: 'allowlist_empty' };
   }
 
-  if (normalizedList.includes(clientIp)) {
+  if (normalizedList.some((entry) => matchesAllowlistEntry(clientIp, entry))) {
     return { allowed: true, isErpRequest: true, clientIp, reason: 'allowlist_match' };
   }
 
@@ -179,17 +244,22 @@ export async function requireIpAllowlist(req: Request, res: Response, next: Next
       return;
     }
 
-    // Fallback: if request carries a valid Bearer token for an active staff member, permit access
+    // Fallback: if request carries a valid Bearer token for an active ERP staff member, permit access
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.slice('Bearer '.length).trim();
       try {
         const { data: userData } = await admin.auth.getUser(token);
-        if (userData?.user) {
+        const u = userData?.user;
+        const isCustomerToken =
+          u?.app_metadata?.user_type === 'customer' ||
+          u?.user_metadata?.user_type === 'customer' ||
+          u?.user_metadata?.role === 'customer';
+        if (u && !isCustomerToken) {
           const { data: profile } = await admin
             .from('profiles')
             .select('is_active')
-            .eq('id', userData.user.id)
+            .eq('id', u.id)
             .maybeSingle();
           if (profile?.is_active) {
             next();

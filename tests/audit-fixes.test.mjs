@@ -368,3 +368,94 @@ test('Audit Fix: 0016 and 0026 reset_workspace_data and restore_workspace_backup
   assert.match(m0026, /sample_issues/);
 });
 
+test('Audit Fix: evaluateIpAccess enforces exact RFC1918/CGNAT ranges, CIDR matching, and blocks customer Bearer bypass', () => {
+  const allowlist = ['203.0.113.0/24'];
+
+  // Public IPs that start with 172.2 / 172.3 / 100. outside RFC1918/CGNAT MUST be blocked
+  for (const publicIp of ['172.200.1.1', '172.32.0.1', '172.15.255.254', '100.63.255.254', '100.128.0.1', '203.0.114.42']) {
+    const res = evaluateIpAccess({
+      path: '/api/erp/items',
+      clientIp: publicIp,
+      allowedIps: allowlist,
+    });
+    assert.equal(res.allowed, false, `Public IP ${publicIp} must be blocked when allowlist is set`);
+    assert.equal(res.reason, 'blocked');
+  }
+
+  // Genuine RFC1918 / CGNAT / IPv4-mapped loopback IPs MUST be recognized
+  for (const privIp of ['172.16.5.4', '172.31.255.254', '100.64.0.1', '100.127.255.254', '::ffff:192.168.1.10']) {
+    const res = evaluateIpAccess({
+      path: '/api/erp/items',
+      clientIp: privIp,
+      allowedIps: allowlist,
+    });
+    assert.equal(res.allowed, true, `Private/CGNAT IP ${privIp} should be permitted`);
+    assert.equal(res.reason, 'loopback');
+  }
+
+  // CIDR match works for allowlisted subnet
+  const cidrMatch = evaluateIpAccess({
+    path: '/api/erp/items',
+    clientIp: '::ffff:203.0.113.42',
+    allowedIps: allowlist,
+  });
+  assert.equal(cidrMatch.allowed, true);
+  assert.equal(cidrMatch.reason, 'allowlist_match');
+
+  const allowlistSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/server/ipAllowlist.ts'), 'utf8');
+  assert.match(allowlistSrc, /isCustomerToken/);
+});
+
+test('Audit Fix: 0034 SQL, quotation route/UI, AI suggest-item upload check, messaging, StorefrontApp, and 401 token refresh hold', () => {
+  const m0034 = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/migrations/0034_quotation_security_and_restore_fixes.sql'),
+    'utf8'
+  );
+  assert.match(m0034, /ADD COLUMN IF NOT EXISTS admin_notes text/);
+  assert.match(m0034, /REVOKE ALL ON public\.store_quotation_requests FROM PUBLIC, anon/);
+  assert.match(m0034, /INSERT INTO public\.item_categories \([^)]*product_line/);
+  assert.match(m0034, /INSERT INTO public\.brands \([^)]*product_line/);
+  assert.match(m0034, /r\.customer_id IS NOT NULL\s+AND EXISTS/);
+  for (const tbl of [
+    'breakage_returns',
+    'sample_issues',
+    'contractor_rate_cards',
+    'commission_entries',
+    'supplier_price_lists',
+    'erp_delivery_trips',
+    'customer_wishlists',
+    'product_reviews',
+    'store_quotation_requests',
+  ]) {
+    assert.match(m0034, new RegExp(`INSERT INTO public\\.${tbl}`), `Expected restore block for ${tbl} in 0034`);
+  }
+
+  const storefrontSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/server/routes/storefront.ts'), 'utf8');
+  const qtBlock = storefrontSrc.slice(storefrontSrc.indexOf("app.post('/api/store/quotations'"));
+  assert.match(qtBlock, /from\('published_store_items_view'\)/);
+  assert.match(qtBlock, /computeTileOrderQty/);
+  assert.doesNotMatch(qtBlock, /item_catalog_view/);
+
+  const aiSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/server/routes/ai.ts'), 'utf8');
+  const suggestIdx = aiSrc.indexOf("'/api/ai/suggest-item'");
+  const suggestSlice = aiSrc.slice(suggestIdx, suggestIdx + 1800);
+  assert.match(suggestSlice, /verifyMagicBytes\(fileBuffer, mimeType\)/);
+
+  const msgSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/server/routes/messaging.ts'), 'utf8');
+  assert.match(msgSrc, /Enter a valid recipient email address/);
+  assert.match(msgSrc, /Enter a valid recipient phone number/);
+
+  const sfAppSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/StorefrontApp.tsx'), 'utf8');
+  assert.match(sfAppSrc, /tile_adhesive:\s*0/);
+  assert.match(sfAppSrc, /other_general:\s*0/);
+
+  const drawerSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/modules/storefront/StoreCheckoutDrawer.tsx'), 'utf8');
+  assert.doesNotMatch(drawerSrc, /9999999999/);
+  assert.match(drawerSrc, /qtPhone/);
+
+  const erpFetchSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/core/erpFetch.ts'), 'utf8');
+  assert.match(erpFetchSrc, /refreshSessionTokenOnce\(accessToken\)/);
+
+  const appProvSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/app/AppProvider.tsx'), 'utf8');
+  assert.match(appProvSrc, /curSession\.access_token !== failedToken/);
+});

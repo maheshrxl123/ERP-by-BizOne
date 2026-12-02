@@ -1,6 +1,5 @@
 import {
   IconArrowRight,
-  IconBuildingStore,
   IconFilter,
   IconHeart,
   IconHeartFilled,
@@ -319,8 +318,8 @@ export default function StorefrontApp() {
       sanitaryware: 0,
       faucets_cp: 0,
       bathware: 0,
-      adhesives_grout: 0,
-      accessories_services: 0,
+      tile_adhesive: 0,
+      other_general: 0,
     };
     for (const item of items) {
       counts[item.product_line] = (counts[item.product_line] || 0) + 1;
@@ -432,23 +431,15 @@ export default function StorefrontApp() {
               onClick={() => navigate('/')}
               className="flex items-center gap-2 text-left min-w-0 min-h-10 py-1"
             >
-              {config.logoUrl ? (
-                <img
-                  src={config.logoUrl}
-                  alt={config.storeName || 'Showroom'}
-                  width={32}
-                  height={32}
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  className="h-8 w-8 rounded-lg object-cover border border-stone-200 shrink-0"
-                />
-              ) : !configLoaded && !config.storeName ? (
-                <div className="w-8 h-8 rounded-lg bg-stone-200 animate-pulse shrink-0" aria-hidden="true" />
-              ) : (
-                <div className="w-8 h-8 rounded-lg bg-stone-900 text-white flex items-center justify-center shrink-0">
-                  <IconBuildingStore size={18} />
-                </div>
-              )}
+              <img
+                src={config.logoUrl || `${import.meta.env.BASE_URL}logo.png`}
+                alt={config.storeName || 'DecorBiz'}
+                width={32}
+                height={32}
+                decoding="async"
+                referrerPolicy="no-referrer"
+                className="h-8 w-8 rounded-lg object-cover border border-stone-200 bg-white shrink-0"
+              />
               {config.storeName ? (
                 <span className="text-sm sm:text-base font-bold tracking-tight text-stone-900 truncate max-w-[125px] sm:max-w-[220px] md:max-w-none">
                   {config.storeName}

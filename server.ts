@@ -14,6 +14,8 @@ import {
   DEFAULT_JSON_LIMIT,
   isModuleEnabledServer,
 } from './src/server/middleware.ts';
+import { isBillShareRequest } from './src/core/billShare.ts';
+export { isBillShareRequest };
 import { registerAllApiRoutes } from './src/server/registerRoutes.ts';
 import { VITE_CLIENT_STUB } from './src/server/viteClientStub.ts';
 
@@ -51,6 +53,10 @@ function sendStorefrontDisabled404(res: Response): void {
 
 async function gateDisabledStorefront(req: Request, res: Response, next: NextFunction): Promise<void> {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
+    next();
+    return;
+  }
+  if (isBillShareRequest(req.path, req.query as Record<string, unknown>)) {
     next();
     return;
   }

@@ -184,9 +184,10 @@ export function AppShell() {
   const avatarUrl = profile?.avatar_file_id
     ? signedUrlCache[profile.avatar_file_id]
     : undefined;
-  const logoUrl = business?.logo_file_id
-    ? signedUrlCache[business.logo_file_id]
-    : undefined;
+  const defaultLogoUrl = `${import.meta.env.BASE_URL}logo.png`;
+  const logoUrl =
+    (business?.logo_file_id ? signedUrlCache[business.logo_file_id] : undefined) ||
+    defaultLogoUrl;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -557,19 +558,13 @@ export function AppShell() {
               onClick={() => navigate('home')}
               className="flex items-center gap-2.5 min-w-0 text-left"
             >
-              {logoUrl ? (
-                <img
-                  src={logoUrl}
-                  alt={business?.name || 'Business logo'}
-                  width={32}
-                  height={32}
-                  className="w-8 h-8 rounded-lg object-cover border border-[var(--border)] shrink-0"
-                />
-              ) : (
-                <div className="w-8 h-8 rounded-lg bg-[var(--primary)] text-[var(--on-primary)] flex items-center justify-center shrink-0">
-                  <IconBuildingStore size={18} stroke={2} />
-                </div>
-              )}
+              <img
+                src={logoUrl}
+                alt={business?.name || 'DecorBiz logo'}
+                width={32}
+                height={32}
+                className="w-8 h-8 rounded-lg object-cover border border-[var(--border)] bg-white shrink-0"
+              />
               <span className="font-semibold text-sm truncate">
                 {business?.name || t('app.name')}
               </span>
@@ -622,19 +617,13 @@ export function AppShell() {
         <header className="no-print h-14 sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--surface)] px-4 sm:px-6 flex items-center justify-between gap-3">
           {/* Mobile Business Name */}
           <div className="flex items-center gap-2 min-w-0 md:hidden">
-            {logoUrl ? (
-              <img
-                src={logoUrl}
-                alt={business?.name || 'Business logo'}
-                width={28}
-                height={28}
-                className="w-7 h-7 rounded-lg object-cover border border-[var(--border)] shrink-0"
-              />
-            ) : (
-              <div className="w-7 h-7 rounded-lg bg-[var(--primary)] text-[var(--on-primary)] flex items-center justify-center shrink-0">
-                <IconBuildingStore size={16} stroke={2} />
-              </div>
-            )}
+            <img
+              src={logoUrl}
+              alt={business?.name || 'DecorBiz logo'}
+              width={28}
+              height={28}
+              className="w-7 h-7 rounded-lg object-cover border border-[var(--border)] bg-white shrink-0"
+            />
             <span className="font-semibold text-sm truncate">
               {business?.name || t('app.name')}
             </span>

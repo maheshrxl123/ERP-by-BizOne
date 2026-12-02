@@ -151,7 +151,30 @@ async function applyMigrationsIfToken() {
       (
         pg_get_functiondef('public.restore_workspace_backup(jsonb,text,text,text)'::regprocedure) ILIKE '%is_published_online%'
         AND pg_get_functiondef('public.export_workspace_backup(text,boolean,text,text)'::regprocedure) ILIKE '%item_specs_tiles_slabs%'
-      ) AS has_p32_backup_preserve;
+      ) AS has_p32_backup_preserve,
+      EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'store_quotation_requests'
+      ) AS has_p33_quotations,
+      (
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'store_quotation_requests' AND column_name = 'admin_notes'
+        )
+        AND NOT has_table_privilege('anon', 'public.store_quotation_requests', 'INSERT')
+        AND pg_get_functiondef('public.restore_workspace_backup(jsonb,text,text,text)'::regprocedure) ILIKE '%breakage_returns%'
+      ) AS has_p34_fixes,
+      (
+        EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'store_orders' AND column_name = 'packed_at'
+        )
+        AND EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = 'public' AND table_name = 'store_orders' AND column_name = 'dispatched_at'
+        )
+        AND pg_get_functiondef('public.store_transition_order_stock(uuid,text)'::regprocedure) ILIKE '%Invalid sequential order transition%'
+      ) AS has_p35_order_workflow;
   `);
 
   const state = stateRows?.[0] || {};
@@ -192,6 +215,9 @@ async function applyMigrationsIfToken() {
     '0030_phase6_security_hardening.sql': Boolean(state.has_p30_sec),
     '0031_phase6_issue_bill_module_guards.sql': Boolean(state.has_p31_issue_bill),
     '0032_fix_backup_preserve_storefront_and_specs.sql': Boolean(state.has_p32_backup_preserve),
+    '0033_store_quotation_requests.sql': Boolean(state.has_p33_quotations),
+    '0034_quotation_security_and_restore_fixes.sql': Boolean(state.has_p34_fixes),
+    '0035_sequential_order_workflow_and_demo_cleanup.sql': Boolean(state.has_p35_order_workflow),
   };
 
   const forceSync = process.argv.includes('--force-sync');
@@ -218,6 +244,9 @@ async function applyMigrationsIfToken() {
     '0030_phase6_security_hardening.sql',
     '0031_phase6_issue_bill_module_guards.sql',
     '0032_fix_backup_preserve_storefront_and_specs.sql',
+    '0033_store_quotation_requests.sql',
+    '0034_quotation_security_and_restore_fixes.sql',
+    '0035_sequential_order_workflow_and_demo_cleanup.sql',
   ]);
 
   for (const file of migrationFiles) {
@@ -307,7 +336,7 @@ async function verifyConnectivity() {
   await applyMigrationsIfToken();
   await verifyConnectivity();
   console.log(
-    '[setup] All DecorBiz migrations (0001..0030) & private storage bucket are verified and live.'
+    '[setup] All DecorBiz migrations (0001..0035) & private storage bucket are verified and live.'
   );
 })().catch((err) => {
   console.error('[setup] Error:', err.message);

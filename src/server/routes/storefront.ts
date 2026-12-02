@@ -1419,9 +1419,32 @@ export function registerStorefrontRoutes(app: Express): void {
       return;
     }
 
+    const tripIds = Array.from(
+      new Set(
+        (orders || [])
+          .map((o) => (o as { delivery_trip_id?: string | null }).delivery_trip_id)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+    const tripMap = new Map<string, Record<string, unknown>>();
+    if (tripIds.length > 0) {
+      const { data: tripsData } = await admin
+        .from('store_delivery_trips')
+        .select('id, trip_number, trip_date, vehicle_no, status')
+        .in('id', tripIds);
+      for (const tr of tripsData || []) {
+        tripMap.set(String(tr.id), tr as Record<string, unknown>);
+      }
+    }
+
     const mapped = (orders || []).map((o) => {
-      const { store_order_lines, ...rest } = o as Record<string, unknown>;
-      return { ...rest, lines: store_order_lines || [] };
+      const { store_order_lines, internal_notes: _internal, ...rest } = o as Record<string, unknown>;
+      const tripId = rest.delivery_trip_id ? String(rest.delivery_trip_id) : '';
+      return {
+        ...rest,
+        lines: store_order_lines || [],
+        delivery_trip: tripId ? tripMap.get(tripId) || null : null,
+      };
     });
 
     res.json({ orders: mapped });
@@ -1434,7 +1457,8 @@ export function registerStorefrontRoutes(app: Express): void {
       return;
     }
 
-    const { data: order } = await req.supabaseAdmin!
+    const admin = req.supabaseAdmin!;
+    const { data: order } = await admin
       .from('store_orders')
       .select('*, store_order_lines(*)')
       .eq('id', parsedId.data)
@@ -1445,8 +1469,17 @@ export function registerStorefrontRoutes(app: Express): void {
       res.status(404).json({ error: 'Order not found.' });
       return;
     }
-    const { store_order_lines, ...rest } = order as Record<string, unknown>;
-    res.json({ order: { ...rest, lines: store_order_lines || [] } });
+    const { store_order_lines, internal_notes: _internal, ...rest } = order as Record<string, unknown>;
+    let deliveryTrip: Record<string, unknown> | null = null;
+    if (rest.delivery_trip_id) {
+      const { data: tr } = await admin
+        .from('store_delivery_trips')
+        .select('id, trip_number, trip_date, vehicle_no, status')
+        .eq('id', String(rest.delivery_trip_id))
+        .maybeSingle();
+      deliveryTrip = (tr as Record<string, unknown> | null) || null;
+    }
+    res.json({ order: { ...rest, lines: store_order_lines || [], delivery_trip: deliveryTrip } });
   }));
 
   app.post('/api/store/orders/:id/cancel', requireOnlineStoreEnabled, requireCustomerAuth, asyncHandler<CustomerAuthenticatedRequest>(async (req, res: Response) => {
@@ -1517,7 +1550,7 @@ export function registerStorefrontRoutes(app: Express): void {
 
     const { data: order, error } = await admin
       .from('store_orders')
-      .select('order_number, status, fulfillment_type, delivery_area, delivery_pincode, payment_method, payment_status, subtotal, discount_amount, delivery_charge, grand_total, created_at, customer_id, customer_phone, store_order_lines(id, item_name, variant_name, base_qty, ordered_unit, ordered_qty, line_total)')
+      .select('order_number, status, fulfillment_type, delivery_area, delivery_pincode, delivery_trip_id, payment_method, payment_status, subtotal, discount_amount, delivery_charge, grand_total, created_at, confirmed_at, packed_at, dispatched_at, delivered_at, cancelled_at, customer_id, customer_phone, store_order_lines(id, item_name, variant_name, base_qty, ordered_unit, ordered_qty, line_total)')
       .ilike('order_number', orderNumber)
       .maybeSingle();
 
@@ -1539,11 +1572,22 @@ export function registerStorefrontRoutes(app: Express): void {
       return;
     }
 
-    const { customer_phone: _phone, store_order_lines, ...safeOrder } = order as Record<string, unknown>;
+    const { customer_phone: _phone, customer_id: _cid, delivery_trip_id, store_order_lines, ...safeOrder } = order as Record<string, unknown>;
+    let deliveryTrip: Record<string, unknown> | null = null;
+    if (delivery_trip_id) {
+      const { data: tr } = await admin
+        .from('store_delivery_trips')
+        .select('trip_number, trip_date, vehicle_no, status')
+        .eq('id', String(delivery_trip_id))
+        .maybeSingle();
+      deliveryTrip = (tr as Record<string, unknown> | null) || null;
+    }
+
     res.json({
       order: {
         ...safeOrder,
         lines: store_order_lines || [],
+        delivery_trip: deliveryTrip,
       },
     });
   }));
@@ -1864,7 +1908,7 @@ export function registerStorefrontRoutes(app: Express): void {
   }));
 
   // Submit project quotation inquiry from storefront
-  app.post('/api/store/quotations', requireOnlineStoreEnabled, asyncHandler(async (req: Request, res: Response) => {
+  app.post('/api/store/quotations', storeCheckoutLimiter, requireOnlineStoreEnabled, asyncHandler(async (req: Request, res: Response) => {
     const admin = getSupabaseAdmin();
     if (!admin) {
       res.status(503).json({ error: 'Database not available.' });
@@ -1874,9 +1918,19 @@ export function registerStorefrontRoutes(app: Express): void {
     const quotationSchema = z.object({
       customerName: z.string().trim().min(1).max(120),
       customerEmail: z.string().trim().email().max(180),
-      customerPhone: z.string().trim().min(10).max(30),
+      customerPhone: z
+        .string()
+        .trim()
+        .min(10)
+        .max(30)
+        .refine((v) => v.replace(/\D/g, '').length >= 10, 'Valid phone number (10+ digits) is required.'),
       siteAddress: z.string().trim().max(400).optional(),
-      targetDate: z.string().trim().max(20).optional(),
+      targetDate: z
+        .string()
+        .trim()
+        .max(20)
+        .optional()
+        .refine((v) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v), 'Target date must be formatted as YYYY-MM-DD.'),
       notes: z.string().trim().max(500).optional(),
       lines: z.array(orderLineInputSchema).min(1).max(60),
     });
@@ -1888,6 +1942,24 @@ export function registerStorefrontRoutes(app: Express): void {
     }
 
     const input = parsed.data;
+
+    let resolvedCustomerId: string | null = null;
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice('Bearer '.length).trim();
+      const { data: userData } = await admin.auth.getUser(token);
+      if (userData?.user) {
+        const { data: cust } = await admin
+          .from('customers')
+          .select('id, is_active')
+          .eq('auth_user_id', userData.user.id)
+          .maybeSingle();
+        if (cust?.is_active) {
+          resolvedCustomerId = cust.id;
+        }
+      }
+    }
+
     const now = new Date();
     const y = String(now.getUTCFullYear()).slice(-2);
     const m = String(now.getUTCMonth() + 1).padStart(2, '0');
@@ -1896,28 +1968,91 @@ export function registerStorefrontRoutes(app: Express): void {
     const quotationNumber = `QT-${y}${m}${d}-${rand}`;
 
     const itemIds = Array.from(new Set(input.lines.map((l) => l.itemId)));
-    const { data: itemsData } = await admin
-      .from('item_catalog_view')
-      .select('id, name, sku, base_unit_code, selling_price')
+    const { data: pubItems, error: itemsErr } = await admin
+      .from('published_store_items_view')
+      .select('*')
       .in('id', itemIds);
+    if (itemsErr) {
+      res.status(400).json({ error: itemsErr.message });
+      return;
+    }
 
-    const itemMap = new Map((itemsData || []).map((i) => [i.id, i]));
-    const resolvedLines = input.lines.map((l) => {
-      const it = itemMap.get(l.itemId);
-      return {
-        item_id: l.itemId,
-        item_name: it?.name || 'Product',
-        sku: it?.sku || '',
+    const pubMap = new Map<string, PublishedStoreItemRecord>(
+      ((pubItems || []) as PublishedStoreItemRecord[]).map((p) => [p.id, p])
+    );
+
+    const resolvedLines: Array<{
+      item_id: string;
+      variant_id: string | null;
+      item_name: string;
+      variant_name: string | null;
+      sku: string;
+      mode: 'boxes' | 'sqft' | 'base';
+      qty: number;
+      ordered_unit: string;
+      ordered_qty: number;
+      base_qty: number;
+      wastage_pct: number;
+      unit_price: number;
+      line_total: number;
+    }> = [];
+
+    for (const l of input.lines) {
+      const pubItem = pubMap.get(l.itemId);
+      if (!pubItem) {
+        res.status(404).json({ error: 'One or more requested items are unavailable or unpublished.' });
+        return;
+      }
+
+      const variant = l.variantId
+        ? (pubItem.variants || []).find((v) => v.id === l.variantId) || null
+        : null;
+      if (l.variantId && !variant) {
+        res.status(400).json({ error: `Selected option for "${pubItem.name}" is unavailable.` });
+        return;
+      }
+
+      const rawSqftPerBox = Number(
+        (pubItem.specs as Record<string, unknown> | null)?.sqft_per_box ?? 0
+      );
+      const sqftPerBox =
+        Number.isFinite(rawSqftPerBox) && rawSqftPerBox > 0 ? rawSqftPerBox : null;
+
+      const qtyCalc = computeTileOrderQty({
+        mode: l.mode,
+        inputQty: l.qty,
+        sqftPerBox,
+        wastagePct: l.wastagePct,
+      });
+
+      const unitPrice = roundHalfUp(
+        Number(variant ? variant.selling_price : pubItem.effective_price),
+        2
+      );
+      const lineTotal = roundHalfUp(unitPrice * qtyCalc.baseQty, 2);
+
+      resolvedLines.push({
+        item_id: pubItem.id,
+        variant_id: variant ? variant.id : null,
+        item_name: pubItem.name,
+        variant_name: variant ? variant.variant_name : null,
+        sku: (variant && variant.sku) || pubItem.sku || '',
         mode: l.mode,
         qty: l.qty,
-        unit_price: Number(it?.selling_price || 0),
-      };
-    });
+        ordered_unit: qtyCalc.orderedUnit,
+        ordered_qty: qtyCalc.orderedQty,
+        base_qty: qtyCalc.baseQty,
+        wastage_pct: Number(l.wastagePct || 0),
+        unit_price: unitPrice,
+        line_total: lineTotal,
+      });
+    }
 
     const { data: created, error: insErr } = await admin
       .from('store_quotation_requests')
       .insert({
         quotation_number: quotationNumber,
+        customer_id: resolvedCustomerId,
         customer_name: input.customerName,
         customer_email: input.customerEmail,
         customer_phone: input.customerPhone,

@@ -1537,6 +1537,8 @@ export interface StoreOrderRecord {
   customer_notes: string | null;
   internal_notes: string | null;
   confirmed_at: string | null;
+  packed_at?: string | null;
+  dispatched_at?: string | null;
   delivered_at: string | null;
   cancelled_at: string | null;
   created_at: string;
@@ -1659,6 +1661,39 @@ export interface ErpDeliveryTripRecord {
   vehicle_no: string | null;
   status: 'planned' | 'dispatched' | 'delivered' | 'cancelled';
   notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StoreQuotationRequestLine {
+  item_id: string;
+  variant_id?: string | null;
+  item_name: string;
+  variant_name?: string | null;
+  sku?: string;
+  mode: 'boxes' | 'sqft' | 'base';
+  qty: number;
+  ordered_unit?: string;
+  ordered_qty?: number;
+  base_qty?: number;
+  wastage_pct?: number;
+  unit_price: number;
+  line_total?: number;
+}
+
+export interface StoreQuotationRequestRecord {
+  id: string;
+  quotation_number: string;
+  customer_id: string | null;
+  customer_name: string;
+  customer_email: string;
+  customer_phone: string;
+  site_address: string | null;
+  target_date: string | null;
+  notes: string | null;
+  admin_notes?: string | null;
+  status: 'pending' | 'reviewed' | 'converted' | 'rejected';
+  lines: StoreQuotationRequestLine[];
   created_at: string;
   updated_at: string;
 }

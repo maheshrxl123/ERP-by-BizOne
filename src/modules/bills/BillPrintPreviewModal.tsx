@@ -11,6 +11,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '../../app/AppProvider';
+import { buildBillShareUrl } from '../../core/billShare';
 import {
   buildUpiDeepLink,
   copyToClipboard,
@@ -272,7 +273,7 @@ export function BillPrintPreviewModal({
   );
 
   const buildShareUrl = (token: string) =>
-    `${window.location.origin}/?share=${encodeURIComponent(token)}`;
+    buildBillShareUrl(window.location.origin, token);
 
   const handleCreateShareLink = async () => {
     setCreatingLink(true);

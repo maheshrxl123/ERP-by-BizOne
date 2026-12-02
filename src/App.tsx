@@ -18,6 +18,7 @@ import { AppProvider, useApp } from './app/AppProvider';
 import { AppShell } from './app/AppShell';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 import { AuthScreens } from './modules/auth/AuthScreens';
+import { extractBillShareTokenFromUrl } from './core/billShare';
 import { PublicBillShareView } from './modules/bills/PublicBillShareView';
 
 function ToastStack() {
@@ -266,7 +267,7 @@ function RootRouter() {
 export default function App() {
   const shareToken =
     typeof window !== 'undefined'
-      ? new URLSearchParams(window.location.search).get('share')?.trim() || ''
+      ? extractBillShareTokenFromUrl(window.location.pathname, window.location.search)
       : '';
 
   if (shareToken) {

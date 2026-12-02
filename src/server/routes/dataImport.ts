@@ -102,6 +102,102 @@ function normalizeTileUseArea(raw: string | null | undefined): string {
   return 'floor';
 }
 
+function normalizeTileEdgeType(raw: string | null | undefined): string | null {
+  const c = (raw || '').trim().toLowerCase();
+  if (!c) return null;
+  if (c === 'rectified') return 'rectified';
+  if (c === 'non-rectified' || c === 'non rectified' || c === 'unrectified') return 'non-rectified';
+  return null;
+}
+
+function normalizeSanitaryProductType(raw: string | null | undefined): string {
+  const c = (raw || '').trim().toLowerCase();
+  if (!c) return 'WC';
+  if (c === 'wc' || c.includes('closet') || c.includes('commode') || c.includes('toilet')) return 'WC';
+  if (c.includes('basin') || c.includes('sink')) return 'wash basin';
+  if (c.includes('urinal')) return 'urinal';
+  if (c.includes('cistern') || c.includes('flush tank')) return 'cistern';
+  if (c.includes('bathtub') || c.includes('tub')) return 'bathtub';
+  if (c.includes('pedestal')) return 'pedestal';
+  if (c.includes('shower tray') || c.includes('tray')) return 'shower tray';
+  return 'WC';
+}
+
+function normalizeSanitaryMounting(raw: string | null | undefined): string {
+  const c = (raw || '').trim().toLowerCase();
+  if (!c) return 'floor';
+  if (c === 'wall-hung' || c.includes('wall')) return 'wall-hung';
+  if (c === 'under-counter' || c.includes('under')) return 'under-counter';
+  if (c === 'counter' || c.includes('table')) return 'counter';
+  return 'floor';
+}
+
+function normalizeSanitaryTrap(raw: string | null | undefined): string {
+  const c = (raw || '').trim().toLowerCase();
+  if (!c) return 'P';
+  if (c === 'p' || c.startsWith('p ') || c.startsWith('p-')) return 'P';
+  if (c === 's' || c.startsWith('s ') || c.startsWith('s-')) return 'S';
+  if (c.includes('conceal')) return 'concealed';
+  return 'P';
+}
+
+function normalizeFaucetProductType(raw: string | null | undefined): string {
+  const c = (raw || '').trim().toLowerCase();
+  if (!c) return 'tap';
+  if (c.includes('mixer') || c.includes('diverter')) return 'mixer';
+  if (c.includes('shower')) return 'shower';
+  if (c.includes('valve') || c.includes('cock')) return 'valve';
+  if (c.includes('health')) return 'health faucet';
+  if (c.includes('accessor') || c.includes('towel') || c.includes('soap')) return 'accessory';
+  return 'tap';
+}
+
+function normalizeFaucetFinish(raw: string | null | undefined): string {
+  const c = (raw || '').trim().toLowerCase();
+  if (!c) return 'chrome';
+  if (c.includes('rose')) return 'rose gold';
+  if (c.includes('black')) return 'black';
+  if (c.includes('gold')) return 'gold';
+  if (c.includes('nickel') || c.includes('brushed') || c.includes('steel')) return 'nickel';
+  return 'chrome';
+}
+
+function normalizeFaucetBodyMaterial(raw: string | null | undefined): string {
+  const c = (raw || '').trim().toLowerCase();
+  if (!c) return 'brass';
+  if (c === 'ss' || c.includes('stainless') || c.includes('steel')) return 'SS';
+  if (c === 'abs' || c.includes('plastic')) return 'ABS';
+  return 'brass';
+}
+
+function normalizeFaucetOperation(raw: string | null | undefined): string {
+  const c = (raw || '').trim().toLowerCase();
+  if (!c) return 'single-lever';
+  if (c.includes('two') || c.includes('quarter') || c.includes('half')) return 'two-handle';
+  if (c.includes('sensor') || c.includes('touchless') || c.includes('auto')) return 'sensor';
+  if (c.includes('pillar')) return 'pillar';
+  return 'single-lever';
+}
+
+function normalizeAdhesiveType(raw: string | null | undefined): string {
+  const c = (raw || '').trim().toLowerCase();
+  if (!c) return 'cement-based';
+  if (c.includes('epoxy')) return 'epoxy';
+  if (c.includes('grout')) return 'grout';
+  if (c.includes('waterproof')) return 'waterproofing';
+  return 'cement-based';
+}
+
+function normalizeAdhesiveSuitableFor(raw: string | null | undefined): string {
+  const c = (raw || '').trim().toLowerCase();
+  if (!c) return 'floor';
+  if (c.includes('large')) return 'large format';
+  if (c.includes('stone') || c.includes('marble') || c.includes('granite')) return 'stone';
+  if (c.includes('out') || c.includes('ext')) return 'outdoor';
+  if (c.includes('wall')) return 'wall';
+  return 'floor';
+}
+
 const importItemRowSchema = z.object({
   name: z.string().trim().min(1, 'Item name is required.').max(180),
   sku: z.string().trim().max(80).nullable().optional(),
@@ -134,13 +230,56 @@ const importItemRowSchema = z.object({
   size_width_mm: z.number().finite().positive().nullable().optional(),
   thickness_mm: z.number().finite().positive().nullable().optional(),
   weight_per_box_kg: z.number().finite().positive().nullable().optional(),
-  material: z.string().trim().max(60).nullable().optional(),
-  finish: z.string().trim().max(60).nullable().optional(),
-  use_area: z.string().trim().max(60).nullable().optional(),
+  material: z.string().trim().max(120).nullable().optional(),
+  finish: z.string().trim().max(80).nullable().optional(),
+  use_area: z.string().trim().max(80).nullable().optional(),
   shade: z.string().trim().max(60).nullable().optional(),
   batch_lot: z.string().trim().max(60).nullable().optional(),
   series: z.string().trim().max(100).nullable().optional(),
   design_name: z.string().trim().max(160).nullable().optional(),
+  pei_rating: z.string().trim().max(40).nullable().optional(),
+  water_absorption_pct: z.number().finite().min(0).nullable().optional(),
+  slip_resistance: z.string().trim().max(40).nullable().optional(),
+  edge_type: z.string().trim().max(40).nullable().optional(),
+  faces_per_design: z.number().int().positive().nullable().optional(),
+  anti_skid: z.boolean().nullable().optional(),
+  anti_bacterial: z.boolean().nullable().optional(),
+  // Sanitaryware & Faucets
+  product_type: z.string().trim().max(80).nullable().optional(),
+  mounting: z.string().trim().max(60).nullable().optional(),
+  trap_type: z.string().trim().max(40).nullable().optional(),
+  colour: z.string().trim().max(80).nullable().optional(),
+  flush_type_and_litres: z.string().trim().max(120).nullable().optional(),
+  seat_cover_included: z.boolean().nullable().optional(),
+  set_contents: z.string().trim().max(300).nullable().optional(),
+  dimensions: z.string().trim().max(120).nullable().optional(),
+  warranty: z.string().trim().max(120).nullable().optional(),
+  rough_in_distance: z.string().trim().max(80).nullable().optional(),
+  water_saving_rating: z.string().trim().max(80).nullable().optional(),
+  soft_close: z.boolean().nullable().optional(),
+  body_material: z.string().trim().max(60).nullable().optional(),
+  size_and_connection: z.string().trim().max(120).nullable().optional(),
+  operation: z.string().trim().max(60).nullable().optional(),
+  cartridge_type: z.string().trim().max(120).nullable().optional(),
+  flow_rate: z.string().trim().max(120).nullable().optional(),
+  pressure_range: z.string().trim().max(120).nullable().optional(),
+  spout_length: z.string().trim().max(80).nullable().optional(),
+  // Tile Adhesive & Grout
+  adhesive_type: z.string().trim().max(60).nullable().optional(),
+  grade: z.string().trim().max(80).nullable().optional(),
+  pack_size_and_unit: z.string().trim().max(80).nullable().optional(),
+  coverage_per_pack: z.string().trim().max(120).nullable().optional(),
+  pot_life: z.string().trim().max(80).nullable().optional(),
+  shelf_life: z.string().trim().max(80).nullable().optional(),
+  suitable_for: z.string().trim().max(80).nullable().optional(),
+  open_time: z.string().trim().max(80).nullable().optional(),
+  curing_time: z.string().trim().max(80).nullable().optional(),
+  mixing_ratio: z.string().trim().max(120).nullable().optional(),
+  // Other / General
+  item_label: z.string().trim().max(120).nullable().optional(),
+  unit_label: z.string().trim().max(80).nullable().optional(),
+  size_or_description: z.string().trim().max(300).nullable().optional(),
+  // Common tail
   supplier: z.string().trim().max(160).nullable().optional(),
   country_of_origin: z.string().trim().max(80).nullable().optional(),
   warranty_months: z.number().int().min(0).nullable().optional(),
@@ -154,10 +293,21 @@ const importItemRowSchema = z.object({
   has_is_active: z.boolean().optional().default(false),
 });
 
+type ImportItemRow = z.infer<typeof importItemRowSchema>;
+
+const LINE_SPEC_TABLES: Record<ProductLineKey, string> = {
+  tiles_slabs: 'item_specs_tiles_slabs',
+  sanitaryware: 'item_specs_sanitaryware',
+  faucets_cp: 'item_specs_faucets_cp',
+  tile_adhesive: 'item_specs_tile_adhesive',
+  other_general: 'item_specs_other_general',
+};
+
 const importItemsPayloadSchema = z.object({
   rows: z.array(importItemRowSchema).min(1, 'At least 1 item row is required.').max(1000),
   duplicateMode: z.enum(['skip', 'update', 'error']).default('skip'),
   fileName: z.string().trim().max(200).default('items_import.csv'),
+  productLine: z.string().trim().max(40).optional(),
   adjustExistingStock: z.boolean().default(false),
   rowOffset: z.number().int().min(0).default(0),
   appendToJobId: UUID_SCHEMA.nullable().optional(),
@@ -243,6 +393,7 @@ export function registerDataImportRoutes(app: Express): void {
         rows,
         duplicateMode,
         fileName,
+        productLine: requestedProductLine,
         adjustExistingStock,
         rowOffset,
         appendToJobId,
@@ -438,6 +589,237 @@ export function registerDataImportRoutes(app: Express): void {
           if (convErr) throw convErr;
         };
 
+        const upsertLineTypedSpecs = async (
+          itemId: string,
+          line: ProductLineKey,
+          itemType: 'goods' | 'service',
+          row: ImportItemRow,
+          itemName: string,
+          baseUnitCode: string,
+          cleanOtherTables: boolean
+        ): Promise<void> => {
+          if (itemType === 'service') {
+            if (cleanOtherTables) {
+              for (const tbl of Object.values(LINE_SPEC_TABLES)) {
+                await admin.from(tbl).delete().eq('item_id', itemId);
+              }
+            }
+            return;
+          }
+
+          if (cleanOtherTables) {
+            for (const [k, tbl] of Object.entries(LINE_SPEC_TABLES)) {
+              if (k !== line) {
+                await admin.from(tbl).delete().eq('item_id', itemId);
+              }
+            }
+          }
+
+          if (line === 'tiles_slabs') {
+            const hasTileInput = Boolean(
+              row.size_length_mm ||
+                row.size_width_mm ||
+                row.sqft_per_box ||
+                row.sqm_per_box ||
+                row.pieces_per_box ||
+                row.material ||
+                row.finish ||
+                row.use_area ||
+                row.shade ||
+                row.batch_lot ||
+                row.series ||
+                row.design_name ||
+                row.pei_rating ||
+                row.edge_type
+            );
+            if (!hasTileInput) return;
+
+            const sqftBox = round4(
+              row.sqft_per_box ||
+                (row.sqm_per_box ? row.sqm_per_box * 10.7639104 : 15.5)
+            );
+            const sqmBox = row.sqm_per_box
+              ? round4(row.sqm_per_box)
+              : round4(sqftBox / 10.7639104);
+
+            const { error: specErr } = await admin.from('item_specs_tiles_slabs').upsert(
+              {
+                item_id: itemId,
+                size_length_mm: round2(row.size_length_mm || 600),
+                size_width_mm: round2(row.size_width_mm || 600),
+                thickness_mm: round2(row.thickness_mm || 9),
+                material: normalizeTileMaterial(row.material),
+                finish: normalizeTileFinish(row.finish),
+                use_area: normalizeTileUseArea(row.use_area),
+                pieces_per_box: row.pieces_per_box || 4,
+                sqft_per_box: sqftBox,
+                sqm_per_box: sqmBox,
+                weight_per_box_kg: round3(row.weight_per_box_kg || 27),
+                shade: row.shade || 'STD',
+                batch_lot: row.batch_lot || 'DEFAULT',
+                series: row.series || row.category || row.brand || 'Standard',
+                design_name: row.design_name || itemName,
+                pei_rating: row.pei_rating || null,
+                water_absorption_pct: row.water_absorption_pct ?? null,
+                slip_resistance: row.slip_resistance || null,
+                edge_type: normalizeTileEdgeType(row.edge_type),
+                faces_per_design: row.faces_per_design ?? null,
+                anti_skid: row.anti_skid ?? false,
+                anti_bacterial: row.anti_bacterial ?? false,
+              },
+              { onConflict: 'item_id' }
+            );
+            if (specErr) throw specErr;
+            return;
+          }
+
+          if (line === 'sanitaryware') {
+            const hasSanitaryInput = Boolean(
+              row.product_type ||
+                row.mounting ||
+                row.trap_type ||
+                row.colour ||
+                row.material ||
+                row.flush_type_and_litres ||
+                row.seat_cover_included !== null && row.seat_cover_included !== undefined ||
+                row.set_contents ||
+                row.dimensions ||
+                row.warranty ||
+                row.rough_in_distance ||
+                row.water_saving_rating ||
+                row.soft_close !== null && row.soft_close !== undefined ||
+                row.series
+            );
+            if (!hasSanitaryInput) return;
+
+            const { error: specErr } = await admin.from('item_specs_sanitaryware').upsert(
+              {
+                item_id: itemId,
+                product_type: normalizeSanitaryProductType(row.product_type),
+                mounting: normalizeSanitaryMounting(row.mounting),
+                trap_type: normalizeSanitaryTrap(row.trap_type),
+                colour: row.colour || 'Star White',
+                material: row.material || 'Vitreous China',
+                flush_type_and_litres: row.flush_type_and_litres || 'Dual Flush 3/6L',
+                seat_cover_included: row.seat_cover_included ?? false,
+                set_contents: row.set_contents || itemName,
+                dimensions: row.dimensions || 'Standard',
+                warranty:
+                  row.warranty ||
+                  (row.warranty_months ? `${row.warranty_months} Months` : '5 Years'),
+                rough_in_distance: row.rough_in_distance || null,
+                water_saving_rating: row.water_saving_rating || null,
+                soft_close: row.soft_close ?? false,
+                series: row.series || row.category || null,
+              },
+              { onConflict: 'item_id' }
+            );
+            if (specErr) throw specErr;
+            return;
+          }
+
+          if (line === 'faucets_cp') {
+            const hasFaucetInput = Boolean(
+              row.product_type ||
+                row.finish ||
+                row.body_material ||
+                row.size_and_connection ||
+                row.operation ||
+                row.cartridge_type ||
+                row.flow_rate ||
+                row.warranty ||
+                row.pressure_range ||
+                row.set_contents ||
+                row.spout_length
+            );
+            if (!hasFaucetInput) return;
+
+            const { error: specErr } = await admin.from('item_specs_faucets_cp').upsert(
+              {
+                item_id: itemId,
+                product_type: normalizeFaucetProductType(row.product_type),
+                finish: normalizeFaucetFinish(row.finish),
+                body_material: normalizeFaucetBodyMaterial(row.body_material),
+                size_and_connection: row.size_and_connection || '15mm (1/2 inch BSP)',
+                operation: normalizeFaucetOperation(row.operation),
+                cartridge_type: row.cartridge_type || 'Ceramic Disc',
+                flow_rate: row.flow_rate || 'Standard',
+                warranty:
+                  row.warranty ||
+                  (row.warranty_months ? `${row.warranty_months} Months` : '5 Years'),
+                pressure_range: row.pressure_range || null,
+                set_contents: row.set_contents || null,
+                spout_length: row.spout_length || null,
+              },
+              { onConflict: 'item_id' }
+            );
+            if (specErr) throw specErr;
+            return;
+          }
+
+          if (line === 'tile_adhesive') {
+            const hasAdhesiveInput = Boolean(
+              row.adhesive_type ||
+                row.grade ||
+                row.pack_size_and_unit ||
+                row.coverage_per_pack ||
+                row.pot_life ||
+                row.shelf_life ||
+                row.colour ||
+                row.suitable_for ||
+                row.open_time ||
+                row.curing_time ||
+                row.mixing_ratio
+            );
+            if (!hasAdhesiveInput) return;
+
+            const { error: specErr } = await admin.from('item_specs_tile_adhesive').upsert(
+              {
+                item_id: itemId,
+                adhesive_type: normalizeAdhesiveType(row.adhesive_type),
+                grade: row.grade || 'C2TE',
+                pack_size_and_unit: row.pack_size_and_unit || baseUnitCode,
+                coverage_per_pack: row.coverage_per_pack || '40-50 sq.ft',
+                pot_life: row.pot_life || '2 Hours',
+                shelf_life: row.shelf_life || '12 Months',
+                colour: row.colour || 'Grey',
+                suitable_for: normalizeAdhesiveSuitableFor(row.suitable_for),
+                open_time: row.open_time || null,
+                curing_time: row.curing_time || null,
+                mixing_ratio: row.mixing_ratio || null,
+              },
+              { onConflict: 'item_id' }
+            );
+            if (specErr) throw specErr;
+            return;
+          }
+
+          // other_general
+          const hasOtherInput = Boolean(
+            row.item_label ||
+              row.unit_label ||
+              row.size_or_description ||
+              row.colour ||
+              row.material
+          );
+          if (!hasOtherInput) return;
+
+          const { error: specErr } = await admin.from('item_specs_other_general').upsert(
+            {
+              item_id: itemId,
+              item_label: row.item_label || itemName,
+              unit_label: row.unit_label || baseUnitCode,
+              size_or_description:
+                row.size_or_description || row.description || itemName,
+              colour: row.colour || 'Standard',
+              material: row.material || 'Standard',
+              attributes: {},
+            },
+            { onConflict: 'item_id' }
+          );
+          if (specErr) throw specErr;
+        };
+
         let inserted = 0;
         let updated = 0;
         let skipped = 0;
@@ -606,36 +988,15 @@ export function registerDataImportRoutes(app: Express): void {
                 await upsertUnitConversion(existing.id, resolvedAltUnit.id, row.conversion_factor);
               }
 
-              if (
-                effectiveLine === 'tiles_slabs' &&
-                row.size_length_mm &&
-                row.size_width_mm &&
-                row.sqft_per_box
-              ) {
-                const sqftBox = round4(row.sqft_per_box);
-                const sqmBox = row.sqm_per_box ? round4(row.sqm_per_box) : round4(sqftBox / 10.7639104);
-                const { error: specErr } = await admin.from('item_specs_tiles_slabs').upsert(
-                  {
-                    item_id: existing.id,
-                    size_length_mm: round2(row.size_length_mm),
-                    size_width_mm: round2(row.size_width_mm),
-                    thickness_mm: round2(row.thickness_mm || 9),
-                    material: normalizeTileMaterial(row.material),
-                    finish: normalizeTileFinish(row.finish),
-                    use_area: normalizeTileUseArea(row.use_area),
-                    pieces_per_box: row.pieces_per_box || 2,
-                    sqft_per_box: sqftBox,
-                    sqm_per_box: sqmBox,
-                    weight_per_box_kg: round3(row.weight_per_box_kg || 28),
-                    shade: row.shade || 'STD',
-                    batch_lot: row.batch_lot || 'DEFAULT',
-                    series: row.series || row.category || row.brand || 'Standard',
-                    design_name: row.design_name || name,
-                  },
-                  { onConflict: 'item_id' }
-                );
-                if (specErr) throw specErr;
-              }
+              await upsertLineTypedSpecs(
+                existing.id,
+                effectiveLine,
+                itemType,
+                row,
+                name,
+                resolvedBaseUnit.code,
+                effectiveLine !== existing.product_line || itemType === 'service'
+              );
 
               if (adjustExistingStock && row.has_opening_stock && itemType === 'goods') {
                 const currentQty = stockByItemId.get(existing.id) ?? 0;
@@ -778,36 +1139,15 @@ export function registerDataImportRoutes(app: Express): void {
               }
             }
 
-            if (
-              productLine === 'tiles_slabs' &&
-              row.size_length_mm &&
-              row.size_width_mm &&
-              row.sqft_per_box
-            ) {
-              const sqftBox = round4(row.sqft_per_box);
-              const sqmBox = row.sqm_per_box ? round4(row.sqm_per_box) : round4(sqftBox / 10.7639104);
-              const { error: specErr } = await admin.from('item_specs_tiles_slabs').upsert(
-                {
-                  item_id: newItemId,
-                  size_length_mm: round2(row.size_length_mm),
-                  size_width_mm: round2(row.size_width_mm),
-                  thickness_mm: round2(row.thickness_mm || 9),
-                  material: normalizeTileMaterial(row.material),
-                  finish: normalizeTileFinish(row.finish),
-                  use_area: normalizeTileUseArea(row.use_area),
-                  pieces_per_box: row.pieces_per_box || 2,
-                  sqft_per_box: sqftBox,
-                  sqm_per_box: sqmBox,
-                  weight_per_box_kg: round3(row.weight_per_box_kg || 28),
-                  shade: row.shade || 'STD',
-                  batch_lot: row.batch_lot || 'DEFAULT',
-                  series: row.series || row.category || row.brand || 'Standard',
-                  design_name: row.design_name || name,
-                },
-                { onConflict: 'item_id' }
-              );
-              if (specErr) throw specErr;
-            }
+            await upsertLineTypedSpecs(
+              newItemId,
+              productLine,
+              itemType,
+              row,
+              name,
+              resolvedBaseUnit.code,
+              false
+            );
 
             const cachedNew = insertedRow as CachedItem;
             itemsByName.set(cachedNew.name.trim().toLowerCase(), cachedNew);
@@ -887,6 +1227,7 @@ export function registerDataImportRoutes(app: Express): void {
           'import_job',
           jobId,
           {
+            product_line: requestedProductLine || 'mixed',
             inserted,
             updated,
             skipped,

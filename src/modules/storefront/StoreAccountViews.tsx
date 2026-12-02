@@ -7,7 +7,11 @@ import {
   IconTrash,
 } from '@tabler/icons-react';
 import { useEffect, useState } from 'react';
-import type { PublishedStoreItemRecord, StoreOrderRecord, StoreOrderStatus } from '../../types/decorbiz';
+import {
+  getOrderStatusLabel,
+  getOrderTimelineSteps,
+} from '../../core/orderWorkflow';
+import type { PublishedStoreItemRecord, StoreOrderRecord } from '../../types/decorbiz';
 import { StoreImage } from './StoreImage';
 import {
   formatInr,
@@ -16,16 +20,72 @@ import {
   type StoreCustomerSession,
 } from './storeTypes';
 
-const STATUS_LABELS: Record<StoreOrderStatus, string> = {
-  pending: 'Order Placed',
-  confirmed: 'Confirmed · Stock Reserved',
-  packing: 'Packing in Showroom',
-  out_for_delivery: 'Out for Delivery',
-  ready_for_pickup: 'Ready for Pickup',
-  delivered: 'Delivered',
-  picked_up: 'Picked Up',
-  cancelled: 'Cancelled',
-};
+function OrderSequentialTracker({ order }: { order: StoreOrderRecord }) {
+  const timeline = getOrderTimelineSteps(order);
+  return (
+    <div className="rounded-xl border border-stone-200 bg-stone-50/80 p-3 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="font-semibold text-stone-900">
+          Current Stage: {getOrderStatusLabel(order.status, order.fulfillment_type)}
+        </span>
+        {order.delivery_trip && (
+          <span className="text-[11px] text-stone-600 font-medium">
+            Trip {order.delivery_trip.trip_number}
+            {order.delivery_trip.vehicle_no ? ` · Vehicle ${order.delivery_trip.vehicle_no}` : ''}
+            {order.delivery_trip.trip_date ? ` (${order.delivery_trip.trip_date})` : ''}
+          </span>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+        {timeline.steps.map((step) => {
+          const cardCls =
+            step.state === 'done'
+              ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+              : step.state === 'current'
+                ? 'border-sky-600 bg-white text-sky-900 ring-1 ring-sky-600'
+                : step.state === 'cancelled'
+                  ? 'border-red-200 bg-red-50/50 text-red-700 opacity-75'
+                  : 'border-stone-200 bg-white text-stone-400';
+          return (
+            <div key={step.key} className={`rounded-lg border px-2.5 py-2 space-y-0.5 ${cardCls}`}>
+              <div className="flex items-center justify-between gap-1 text-[11px] font-semibold">
+                <span>
+                  {step.number}. {step.label}
+                </span>
+                {step.state === 'done' && <IconCheck size={12} />}
+              </div>
+              <div className="text-[10px] opacity-80 tabular-nums">
+                {step.timestamp
+                  ? new Date(step.timestamp).toLocaleString('en-IN', {
+                      day: 'numeric',
+                      month: 'short',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
+                  : step.state === 'current'
+                    ? 'Active Step'
+                    : step.state === 'cancelled'
+                      ? 'Cancelled'
+                      : 'Upcoming'}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {timeline.isCancelled && (
+        <p className="text-[11px] font-semibold text-red-700">
+          This order was cancelled
+          {timeline.cancelledAt
+            ? ` on ${new Date(timeline.cancelledAt).toLocaleString('en-IN')}`
+            : ''}
+          .
+        </p>
+      )}
+    </div>
+  );
+}
 
 interface StoreOrdersViewProps {
   customerSession: StoreCustomerSession | null;
@@ -228,7 +288,7 @@ export function StoreOrdersView({
             )}
 
             {guestOrder && (
-              <div className="rounded-xl border border-stone-200 bg-stone-50 p-4 space-y-3 text-xs">
+              <div className="rounded-xl border border-stone-200 bg-white p-4 space-y-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 pb-2">
                   <div>
                     <span className="font-mono text-sm font-bold text-stone-900">{guestOrder.order_number}</span>
@@ -241,9 +301,12 @@ export function StoreOrdersView({
                     </span>
                   </div>
                   <span className="font-semibold text-sky-800">
-                    {STATUS_LABELS[guestOrder.status] || guestOrder.status}
+                    {getOrderStatusLabel(guestOrder.status, guestOrder.fulfillment_type)}
                   </span>
                 </div>
+
+                <OrderSequentialTracker order={guestOrder} />
+
                 <div className="space-y-1.5">
                   {(guestOrder.lines || []).map((line) => (
                     <div key={line.id} className="flex justify-between gap-2 text-stone-700">
@@ -339,7 +402,7 @@ export function StoreOrdersView({
                   </div>
                   <div className="flex items-center gap-3 text-xs">
                     <span className="font-semibold text-sky-800">
-                      {STATUS_LABELS[order.status] || order.status}
+                      {getOrderStatusLabel(order.status, order.fulfillment_type)}
                     </span>
                     <span className="text-stone-400">·</span>
                     <span className="font-medium uppercase text-stone-600">
@@ -347,6 +410,8 @@ export function StoreOrdersView({
                     </span>
                   </div>
                 </div>
+
+                <OrderSequentialTracker order={order} />
 
                 <div className="space-y-2 text-xs">
                   {(order.lines || []).map((line) => (

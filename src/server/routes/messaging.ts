@@ -1,4 +1,5 @@
 import type { Express, Response } from 'express';
+import { z } from 'zod';
 import { redactSecretsFromText, validateExternalHttpsUrl } from '../aiGateway.ts';
 import { decryptSecret } from '../crypto.ts';
 import { sendSmtpOrWebhookEmail } from '../mailer.ts';
@@ -39,6 +40,18 @@ export function registerMessagingRoutes(app: Express): void {
         if (!recipient || !body) {
           res.status(400).json({ error: 'Recipient and message body are required.' });
           return;
+        }
+        if (channel === 'email') {
+          if (!z.string().email().max(200).safeParse(recipient).success) {
+            res.status(400).json({ error: 'Enter a valid recipient email address.' });
+            return;
+          }
+        } else {
+          const digits = recipient.replace(/\D/g, '');
+          if (digits.length < 7 || digits.length > 15) {
+            res.status(400).json({ error: 'Enter a valid recipient phone number.' });
+            return;
+          }
         }
 
         let status: 'sent' | 'queued' | 'failed' = 'queued';

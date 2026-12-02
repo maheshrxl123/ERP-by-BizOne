@@ -22,6 +22,15 @@ import { useApp } from '../../app/AppProvider';
 import { ImageUpload, type UploadedImageItem } from '../../components/upload/ImageUpload';
 import { erpFetch } from '../../core/erpFetch';
 import { formatINR } from '../../core/format';
+import {
+  getAllowedNextOrderStatuses,
+  getOrderStatusLabel,
+  getOrderTimelineSteps,
+  getPrimaryNextOrderAction,
+  matchesOrderPipelineFilter,
+  ORDER_PIPELINE_STAGES,
+  type OrderPipelineFilter,
+} from '../../core/orderWorkflow';
 import { PRODUCT_LINES, type ProductLineKey } from '../../core/productLines';
 import { SERVICE_BILLING_BASES, SERVICE_CATEGORIES } from '../../core/productSpecs';
 import type {
@@ -37,6 +46,7 @@ import type {
   StoreOrderRecord,
   StoreOrderStatus,
   StorePageRecord,
+  StoreQuotationRequestRecord,
 } from '../../types/decorbiz';
 
 type StoreAdminTab =
@@ -48,17 +58,6 @@ type StoreAdminTab =
   | 'coupons'
   | 'content'
   | 'reviews';
-
-const ORDER_STATUS_OPTIONS: StoreOrderStatus[] = [
-  'pending',
-  'confirmed',
-  'packing',
-  'out_for_delivery',
-  'ready_for_pickup',
-  'delivered',
-  'picked_up',
-  'cancelled',
-];
 
 interface OnlineStoreAdminScreenProps {
   onOpenIntegrations?: () => void;
@@ -83,11 +82,13 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
   const [banners, setBanners] = useState<StoreBannerRecord[]>([]);
   const [pages, setPages] = useState<StorePageRecord[]>([]);
   const [reviews, setReviews] = useState<ProductReviewRecord[]>([]);
-  const [quotations, setQuotations] = useState<any[]>([]);
+  const [quotations, setQuotations] = useState<StoreQuotationRequestRecord[]>([]);
+  const [qtNotesDrafts, setQtNotesDrafts] = useState<Record<string, string>>({});
   const [razorpayConfigured, setRazorpayConfigured] = useState(false);
 
   // Filters
-  const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<OrderPipelineFilter>('all');
+  const [cancelConfirmOrderId, setCancelConfirmOrderId] = useState<string | null>(null);
   const [catalogSearch, setCatalogSearch] = useState('');
   const [catalogPubFilter, setCatalogPubFilter] = useState<'all' | 'published' | 'draft'>('all');
 
@@ -659,7 +660,7 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
   };
 
   const filteredOrders = orders.filter((o) =>
-    orderStatusFilter === 'all' ? true : o.status === orderStatusFilter
+    matchesOrderPipelineFilter(o.status, orderStatusFilter)
   );
 
   const filteredItems = items.filter((it) => {
@@ -782,128 +783,259 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
         })}
       </div>
 
-      {/* 1. Order Inbox & Stock Reservation Workflow */}
+      {/* 1. Order Inbox & Sequential Fulfillment Workflow */}
       {tab === 'orders' && (
         <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <select
-              value={orderStatusFilter}
-              onChange={(e) => setOrderStatusFilter(e.target.value)}
-              className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs font-medium"
-            >
-              <option value="all">All Order Statuses</option>
-              {ORDER_STATUS_OPTIONS.map((st) => (
-                <option key={st} value={st}>
-                  {st.replace(/_/g, ' ')}
-                </option>
-              ))}
-            </select>
+          <div className="flex flex-wrap items-center gap-2">
+            {ORDER_PIPELINE_STAGES.map((stage) => {
+              const count = orders.filter((o) =>
+                matchesOrderPipelineFilter(o.status, stage.id)
+              ).length;
+              const active = orderStatusFilter === stage.id;
+              return (
+                <button
+                  key={stage.id}
+                  type="button"
+                  onClick={() => setOrderStatusFilter(stage.id)}
+                  className={`h-8 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                    active
+                      ? 'bg-[var(--primary)] text-[var(--on-primary)] border-[var(--primary)] font-semibold'
+                      : 'bg-[var(--surface)] border-[var(--border)] hover:bg-[var(--surface-muted)]'
+                  }`}
+                >
+                  {stage.stepNo && (
+                    <span className="opacity-75 font-mono text-[11px]">{stage.stepNo}.</span>
+                  )}
+                  <span>{stage.label}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] tabular-nums ${
+                      active ? 'bg-black/15' : 'bg-[var(--surface-muted)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
           {filteredOrders.length === 0 ? (
             <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-8 text-center text-sm text-[var(--text-muted)]">
-              No storefront orders found matching this status.
+              No storefront orders found matching this stage.
             </div>
           ) : (
             <div className="space-y-3">
-              {filteredOrders.map((order) => (
-                <div
-                  key={order.id}
-                  className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 text-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
-                    <div>
-                      <span className="font-mono font-bold text-sm">{order.order_number}</span>
-                      <span className="ml-2.5 font-semibold">{order.customer_name}</span>
-                      <span className="ml-2 text-[var(--text-muted)]">{order.customer_phone || order.customer_email}</span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono px-2 py-0.5 rounded bg-[var(--surface-muted)]">
-                        Stock: {order.stock_state}
-                      </span>
-                      <span className="font-semibold uppercase">
-                        {order.payment_method.replace(/_/g, ' ')} ({order.payment_status})
-                      </span>
-                      <span className="font-bold text-sm tabular-nums">{formatINR(order.grand_total)}</span>
-                    </div>
-                  </div>
+              {filteredOrders.map((order) => {
+                const timeline = getOrderTimelineSteps(order);
+                const nextAction = getPrimaryNextOrderAction(order.status, order.fulfillment_type);
+                const canCancel = getAllowedNextOrderStatuses(
+                  order.status,
+                  order.fulfillment_type
+                ).includes('cancelled');
+                const isConfirmingCancel = cancelConfirmOrderId === order.id;
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      {(order.lines || []).map((l) => (
-                        <div key={l.id} className="flex justify-between gap-2">
-                          <span>
-                            {l.item_name}
-                            {l.variant_name ? ` (${l.variant_name})` : ''} × {l.base_qty}
-                          </span>
-                          <span className="tabular-nums font-medium">{formatINR(l.line_total)}</span>
-                        </div>
-                      ))}
+                return (
+                  <div
+                    key={order.id}
+                    className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold text-sm">{order.order_number}</span>
+                        <span className="font-semibold">{order.customer_name}</span>
+                        <span className="text-[var(--text-muted)]">
+                          {order.customer_phone || order.customer_email}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-[var(--surface-muted)] border border-[var(--border)] text-[11px] font-medium">
+                          {getOrderStatusLabel(order.status, order.fulfillment_type)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono px-2 py-0.5 rounded bg-[var(--surface-muted)]">
+                          Stock: {order.stock_state}
+                        </span>
+                        <span className="font-semibold uppercase">
+                          {order.payment_method.replace(/_/g, ' ')} ({order.payment_status})
+                        </span>
+                        <span className="font-bold text-sm tabular-nums">
+                          {formatINR(order.grand_total)}
+                        </span>
+                      </div>
                     </div>
-                    <div className="text-[var(--text-muted)] space-y-1">
-                      <p>
-                        Fulfillment:{' '}
-                        <strong className="text-[var(--text)]">
-                          {order.fulfillment_type === 'pickup' ? 'Showroom Pickup' : 'Delivery Vehicle'}
-                        </strong>
-                      </p>
-                      {order.delivery_address && <p>Address: {order.delivery_address} {order.delivery_pincode}</p>}
-                    </div>
-                  </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border)]">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="text-[var(--text-muted)]">Status:</label>
-                      <select
-                        disabled={savingAction}
-                        value={order.status}
-                        onChange={(e) =>
-                          void handleUpdateOrder(order.id, { status: e.target.value as StoreOrderStatus })
-                        }
-                        className="h-8 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-medium"
-                      >
-                        {ORDER_STATUS_OPTIONS.map((st) => (
-                          <option key={st} value={st}>
-                            {st.replace(/_/g, ' ')}
-                          </option>
-                        ))}
-                      </select>
+                    {/* Sequential 5-Stage Fulfillment Stepper */}
+                    <div className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-3 space-y-2">
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                        {timeline.steps.map((step) => {
+                          const stepTone =
+                            step.state === 'done'
+                              ? 'border-emerald-300 bg-emerald-50/70 text-emerald-900'
+                              : step.state === 'current'
+                                ? 'border-[var(--primary)] bg-[var(--surface)] text-[var(--primary-dark)] ring-1 ring-[var(--primary)]'
+                                : step.state === 'cancelled'
+                                  ? 'border-rose-200 bg-rose-50/40 text-rose-700 opacity-75'
+                                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] opacity-75';
 
-                      {order.fulfillment_type === 'delivery' && (
-                        <>
-                          <label className="text-[var(--text-muted)] ml-2">Delivery Trip:</label>
-                          <select
-                            disabled={savingAction}
-                            value={order.delivery_trip_id || ''}
-                            onChange={(e) =>
-                              void handleUpdateOrder(order.id, {
-                                delivery_trip_id: e.target.value || null,
-                              })
-                            }
-                            className="h-8 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
-                          >
-                            <option value="">Unassigned</option>
-                            {trips.map((tr) => (
-                              <option key={tr.id} value={tr.id}>
-                                {tr.trip_number} · {tr.driver_name} ({tr.trip_date})
-                              </option>
-                            ))}
-                          </select>
-                        </>
+                          return (
+                            <div
+                              key={step.key}
+                              className={`rounded-md border px-2.5 py-2 space-y-0.5 ${stepTone}`}
+                            >
+                              <div className="flex items-center justify-between gap-1 text-[11px] font-semibold">
+                                <span>
+                                  {step.number}. {step.label}
+                                </span>
+                                {step.state === 'done' && <IconCheck size={12} stroke={2.5} />}
+                              </div>
+                              <div className="text-[10px] opacity-80 tabular-nums">
+                                {step.timestamp
+                                  ? new Date(step.timestamp).toLocaleString('en-IN', {
+                                      day: 'numeric',
+                                      month: 'short',
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })
+                                  : step.state === 'current'
+                                    ? 'In Progress'
+                                    : step.state === 'cancelled'
+                                      ? 'Stopped'
+                                      : 'Pending'}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {timeline.isCancelled && (
+                        <p className="text-[11px] font-semibold text-rose-700">
+                          Order Cancelled
+                          {timeline.cancelledAt
+                            ? ` on ${new Date(timeline.cancelledAt).toLocaleString('en-IN')}`
+                            : ''}
+                          {' · Reserved/deducted stock released'}
+                        </p>
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => setPrintOrder(order)}
-                      className="h-8 px-3 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] inline-flex items-center gap-1 font-medium"
-                    >
-                      <IconPrinter size={14} />
-                      <span>Picking / Delivery Sheet</span>
-                    </button>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        {(order.lines || []).map((l) => (
+                          <div key={l.id} className="flex justify-between gap-2">
+                            <span>
+                              {l.item_name}
+                              {l.variant_name ? ` (${l.variant_name})` : ''} × {l.base_qty}
+                            </span>
+                            <span className="tabular-nums font-medium">{formatINR(l.line_total)}</span>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="text-[var(--text-muted)] space-y-1">
+                        <p>
+                          Fulfillment:{' '}
+                          <strong className="text-[var(--text)]">
+                            {order.fulfillment_type === 'pickup' ? 'Showroom Pickup' : 'Delivery Vehicle'}
+                          </strong>
+                        </p>
+                        {order.delivery_address && (
+                          <p>
+                            Address: {order.delivery_address} {order.delivery_pincode}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border)]">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {nextAction && (
+                          <button
+                            type="button"
+                            disabled={savingAction}
+                            onClick={() => {
+                              setCancelConfirmOrderId(null);
+                              void handleUpdateOrder(order.id, {
+                                status: nextAction.targetStatus,
+                              });
+                            }}
+                            className="h-8 px-3.5 rounded-lg bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-[var(--on-primary)] font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <IconCheck size={14} stroke={2.5} />
+                            <span>{nextAction.label}</span>
+                          </button>
+                        )}
+
+                        {canCancel && !isConfirmingCancel && (
+                          <button
+                            type="button"
+                            disabled={savingAction}
+                            onClick={() => setCancelConfirmOrderId(order.id)}
+                            className="h-8 px-3 rounded-lg border border-rose-300 text-rose-700 hover:bg-rose-50 font-medium inline-flex items-center gap-1"
+                          >
+                            <IconX size={13} stroke={2} />
+                            <span>Cancel Order</span>
+                          </button>
+                        )}
+
+                        {canCancel && isConfirmingCancel && (
+                          <div className="inline-flex items-center gap-1.5 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                            <span className="text-[11px] font-semibold text-rose-800">
+                              Confirm Cancel?
+                            </span>
+                            <button
+                              type="button"
+                              disabled={savingAction}
+                              onClick={() => {
+                                setCancelConfirmOrderId(null);
+                                void handleUpdateOrder(order.id, { status: 'cancelled' });
+                              }}
+                              className="h-6 px-2 rounded bg-rose-700 text-white text-[11px] font-semibold"
+                            >
+                              Yes, Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCancelConfirmOrderId(null)}
+                              className="h-6 px-2 rounded border border-[var(--border)] bg-[var(--surface)] text-[11px]"
+                            >
+                              Keep
+                            </button>
+                          </div>
+                        )}
+
+                        {order.fulfillment_type === 'delivery' && order.status !== 'cancelled' && (
+                          <>
+                            <label className="text-[var(--text-muted)] ml-2">Delivery Trip:</label>
+                            <select
+                              disabled={savingAction}
+                              value={order.delivery_trip_id || ''}
+                              onChange={(e) =>
+                                void handleUpdateOrder(order.id, {
+                                  delivery_trip_id: e.target.value || null,
+                                })
+                              }
+                              className="h-8 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]"
+                            >
+                              <option value="">Unassigned</option>
+                              {trips.map((tr) => (
+                                <option key={tr.id} value={tr.id}>
+                                  {tr.trip_number} · {tr.driver_name} ({tr.trip_date})
+                                </option>
+                              ))}
+                            </select>
+                          </>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setPrintOrder(order)}
+                        className="h-8 px-3 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] inline-flex items-center gap-1 font-medium"
+                      >
+                        <IconPrinter size={14} />
+                        <span>Picking / Delivery Sheet</span>
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -923,69 +1055,95 @@ export function OnlineStoreAdminScreen({ onOpenIntegrations }: OnlineStoreAdminS
             </div>
           ) : (
             <div className="space-y-3">
-              {quotations.map((qt: any) => (
-                <div key={qt.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
-                    <div>
-                      <span className="font-mono font-bold text-sm">{qt.quotation_number}</span>
-                      <span className="ml-2.5 font-semibold">{qt.customer_name}</span>
-                      <span className="ml-2 text-[var(--text-muted)]">{qt.customer_phone} ({qt.customer_email})</span>
+              {quotations.map((qt) => {
+                const draftNote = qtNotesDrafts[qt.id] ?? qt.admin_notes ?? '';
+                return (
+                  <div key={qt.id} className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+                      <div>
+                        <span className="font-mono font-bold text-sm">{qt.quotation_number}</span>
+                        <span className="ml-2.5 font-semibold">{qt.customer_name}</span>
+                        <span className="ml-2 text-[var(--text-muted)]">{qt.customer_phone} ({qt.customer_email})</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className={`font-mono px-2.5 py-1 rounded text-xs font-semibold uppercase ${
+                          qt.status === 'pending' ? 'bg-amber-100 text-amber-800' :
+                          qt.status === 'reviewed' ? 'bg-sky-100 text-sky-800' :
+                          qt.status === 'converted' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'
+                        }`}>
+                          {qt.status}
+                        </span>
+                        <span className="text-[var(--text-muted)]">{new Date(qt.created_at).toLocaleDateString()}</span>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className={`font-mono px-2.5 py-1 rounded text-xs font-semibold uppercase ${
-                        qt.status === 'pending' ? 'bg-amber-100 text-amber-800' :
-                        qt.status === 'reviewed' ? 'bg-sky-100 text-sky-800' :
-                        qt.status === 'converted' ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'
-                      }`}>
-                        {qt.status}
-                      </span>
-                      <span className="text-[var(--text-muted)]">{new Date(qt.created_at).toLocaleDateString()}</span>
-                    </div>
-                  </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <p className="font-semibold text-[var(--text-muted)]">Requested Items:</p>
-                      {(qt.lines || []).map((l: any, idx: number) => (
-                        <div key={idx} className="flex justify-between gap-2">
-                          <span>{l.item_name || 'Product'} × {l.qty} {l.mode}</span>
-                          <span className="font-medium tabular-nums">{formatINR(l.unit_price * l.qty)}</span>
-                        </div>
-                      ))}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <p className="font-semibold text-[var(--text-muted)]">Requested Items:</p>
+                        {(qt.lines || []).map((l, idx) => (
+                          <div key={idx} className="flex justify-between gap-2">
+                            <span>
+                              {l.item_name || 'Product'}
+                              {l.variant_name ? ` (${l.variant_name})` : ''} × {l.ordered_qty ?? l.qty}{' '}
+                              {l.ordered_unit || l.mode}
+                            </span>
+                            <span className="font-medium tabular-nums">
+                              {formatINR(l.line_total ?? l.unit_price * (l.base_qty ?? l.qty))}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="text-[var(--text-muted)] space-y-1">
+                        {qt.site_address && <p>Site Address: <span className="text-[var(--text)]">{qt.site_address}</span></p>}
+                        {qt.target_date && <p>Target Date: <span className="text-[var(--text)]">{qt.target_date}</span></p>}
+                        {qt.notes && <p>Customer Notes: <span className="text-[var(--text)]">{qt.notes}</span></p>}
+                      </div>
                     </div>
-                    <div className="text-[var(--text-muted)] space-y-1">
-                      {qt.site_address && <p>Site Address: <span className="text-[var(--text)]">{qt.site_address}</span></p>}
-                      {qt.target_date && <p>Target Date: <span className="text-[var(--text)]">{qt.target_date}</span></p>}
-                      {qt.notes && <p>Customer Notes: <span className="text-[var(--text)]">{qt.notes}</span></p>}
-                    </div>
-                  </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border)]">
-                    <div className="flex items-center gap-2">
-                      <label className="text-[var(--text-muted)]">Update Status:</label>
-                      <select
-                        value={qt.status}
-                        onChange={(e) => void handleUpdateQuotationStatus(qt.id, e.target.value)}
-                        className="h-8 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-medium"
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border)]">
+                      <div className="flex flex-wrap items-center gap-2 flex-1">
+                        <label className="text-[var(--text-muted)]">Update Status:</label>
+                        <select
+                          value={qt.status}
+                          onChange={(e) => void handleUpdateQuotationStatus(qt.id, e.target.value, draftNote)}
+                          className="h-8 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] font-medium"
+                        >
+                          <option value="pending">Pending</option>
+                          <option value="reviewed">Reviewed & Priced</option>
+                          <option value="converted">Converted to Order/Estimate</option>
+                          <option value="rejected">Rejected</option>
+                        </select>
+                        <input
+                          type="text"
+                          value={draftNote}
+                          onChange={(e) =>
+                            setQtNotesDrafts((prev) => ({ ...prev, [qt.id]: e.target.value }))
+                          }
+                          placeholder="Internal pricing / follow-up notes..."
+                          aria-label={`Internal notes for ${qt.quotation_number}`}
+                          className="h-8 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] min-w-[200px] flex-1"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleUpdateQuotationStatus(qt.id, qt.status, draftNote)}
+                          className="h-8 px-3 rounded-lg border border-[var(--border)] hover:bg-[var(--surface-muted)] font-medium"
+                        >
+                          Save Notes
+                        </button>
+                      </div>
+
+                      <a
+                        href={`https://wa.me/${String(qt.customer_phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(`Hello ${qt.customer_name}, regarding your quotation inquiry ${qt.quotation_number} at RV Tiles & Decor:`)}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium inline-flex items-center gap-1.5"
                       >
-                        <option value="pending">Pending</option>
-                        <option value="reviewed">Reviewed & Priced</option>
-                        <option value="converted">Converted to Order/Estimate</option>
-                        <option value="rejected">Rejected</option>
-                      </select>
+                        <span>WhatsApp Customer</span>
+                      </a>
                     </div>
-
-                    <a
-                      href={`https://wa.me/${String(qt.customer_phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(`Hello ${qt.customer_name}, regarding your quotation inquiry ${qt.quotation_number} at RV Tiles & Decor:`)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium inline-flex items-center gap-1.5"
-                    >
-                      <span>WhatsApp Customer</span>
-                    </a>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

@@ -1903,10 +1903,28 @@ export function registerAiRoutes(app: Express): void {
           return;
         }
 
+        let cleanBase64 = '';
+        if (rawBase64) {
+          const allowedImageMimes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+          if (!allowedImageMimes.has(mimeType)) {
+            res.status(400).json({ error: 'Upload a JPG, PNG, or WebP product image.' });
+            return;
+          }
+          cleanBase64 = rawBase64.includes(',') ? rawBase64.split(',')[1] || '' : rawBase64;
+          const fileBuffer = Buffer.from(cleanBase64, 'base64');
+          if (fileBuffer.byteLength < 32 || fileBuffer.byteLength > 6 * 1024 * 1024) {
+            res.status(400).json({ error: 'Product image must be between 32 bytes and 6 MB.' });
+            return;
+          }
+          if (!verifyMagicBytes(fileBuffer, mimeType)) {
+            res.status(400).json({ error: 'Product image signature does not match declared MIME type.' });
+            return;
+          }
+        }
+
         const cred = await resolveActiveAiCredential(supabaseAdmin, 'automation');
         await enforceDailyAiBudget(supabaseAdmin, cred.dailyTokenLimit);
 
-        const cleanBase64 = rawBase64.includes(',') ? rawBase64.split(',')[1] || '' : rawBase64;
         const itemSchema = {
           type: GeminiSchemaType.OBJECT,
           properties: {

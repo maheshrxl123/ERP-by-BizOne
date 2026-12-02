@@ -15,16 +15,21 @@ import { useApp } from '../../app/AppProvider';
 import { erpFetch } from '../../core/erpFetch';
 import { formatDateTime } from '../../core/format';
 import { hasCapability } from '../../core/permissions';
+import { PRODUCT_LINES, type ProductLineKey } from '../../core/productLines';
 import {
   autoMapColumns,
   buildErrorCsvText,
+  buildItemsExportSheet,
   downloadImportTemplate,
   exportSheetsToBrowser,
+  getItemFieldSpecsForLine,
+  getProductLineSheetName,
   IMPORT_FIELD_SPECS,
   mapAndValidateImportRows,
   parseSpreadsheetBuffer,
   triggerBrowserDownload,
   type ImportEntityType,
+  type ItemImportProductLine,
 } from '../../core/spreadsheet';
 import { supabase } from '../../core/supabase';
 import type { ImportJobResult } from '../../types/decorbiz';
@@ -46,26 +51,19 @@ interface ImportJobHistoryRow {
 type ItemsExportFilter = 'all' | 'active' | 'low_stock' | 'published_online';
 type PreviewFilter = 'all' | 'valid' | 'invalid';
 
-const CORE_ITEM_FIELD_KEYS = new Set([
-  'name',
-  'sku',
-  'barcode',
-  'item_type',
-  'product_line',
-  'category',
-  'brand',
-  'unit',
-  'selling_price',
-  'mrp',
-  'purchase_price',
-  'gst_rate',
-  'tax_inclusive',
-  'hsn_code',
-  'opening_stock',
-  'low_stock_alert',
-]);
-
 const IMPORT_CHUNK_SIZE = 200;
+
+function inferProductLineFromSheetName(sheetName: string): ItemImportProductLine | null {
+  const norm = sheetName.trim().toLowerCase();
+  const matched = PRODUCT_LINES.find(
+    (l) =>
+      l.key === norm ||
+      l.shortLabelEn.toLowerCase() === norm ||
+      getProductLineSheetName(l.key).toLowerCase() === norm ||
+      l.labelEn.toLowerCase() === norm
+  );
+  return matched ? matched.key : null;
+}
 
 export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
   const { profile, session, language, showToast } = useApp();
@@ -83,6 +81,7 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
   const [entityType, setEntityType] = useState<ImportEntityType>(
     canImportItems ? 'items' : 'parties'
   );
+  const [importProductLine, setImportProductLine] = useState<ItemImportProductLine>('all');
   const [duplicateMode, setDuplicateMode] = useState<'skip' | 'update' | 'error'>('skip');
   const [adjustExistingStock, setAdjustExistingStock] = useState(false);
   const [fileName, setFileName] = useState('');
@@ -101,6 +100,7 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
   const [history, setHistory] = useState<ImportJobHistoryRow[]>([]);
   const [exporting, setExporting] = useState(false);
   const [itemsExportFilter, setItemsExportFilter] = useState<ItemsExportFilter>('all');
+  const [itemsExportLine, setItemsExportLine] = useState<ItemImportProductLine>('all');
   const fileRef = useRef<HTMLInputElement>(null);
 
   const loadHistory = useCallback(async () => {
@@ -154,13 +154,19 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
     try {
       const buf = await file.arrayBuffer();
       const parsed = await parseSpreadsheetBuffer(buf, file.name);
+      const inferredLine =
+        entityType === 'items' ? inferProductLineFromSheetName(parsed.selectedSheet) : null;
+      const effectiveLine = inferredLine || importProductLine;
+      if (inferredLine && inferredLine !== importProductLine) {
+        setImportProductLine(inferredLine);
+      }
       setRawBuffer(buf);
       setFileName(file.name);
       setSheetNames(parsed.sheetNames);
       setSelectedSheet(parsed.selectedSheet);
       setHeaders(parsed.headers);
       setRows(parsed.rows);
-      setMapping(autoMapColumns(parsed.headers, entityType));
+      setMapping(autoMapColumns(parsed.headers, entityType, effectiveLine));
     } catch (err) {
       setParseError(err instanceof Error ? err.message : 'Unable to read spreadsheet.');
     } finally {
@@ -172,10 +178,19 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
     if (!rawBuffer) return;
     try {
       const parsed = await parseSpreadsheetBuffer(rawBuffer, fileName, nextSheet);
+      const inferredLine =
+        entityType === 'items'
+          ? inferProductLineFromSheetName(parsed.selectedSheet) ||
+            (parsed.selectedSheet.trim().toLowerCase() === 'items' ? 'all' : null)
+          : null;
+      const effectiveLine = inferredLine || importProductLine;
+      if (inferredLine && inferredLine !== importProductLine) {
+        setImportProductLine(inferredLine);
+      }
       setSelectedSheet(parsed.selectedSheet);
       setHeaders(parsed.headers);
       setRows(parsed.rows);
-      setMapping(autoMapColumns(parsed.headers, entityType));
+      setMapping(autoMapColumns(parsed.headers, entityType, effectiveLine));
       setImportResult(null);
     } catch (err) {
       setParseError(err instanceof Error ? err.message : 'Unable to switch sheet.');
@@ -184,24 +199,29 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
 
   const validation = useMemo(() => {
     if (rows.length === 0) return { validRows: [], invalidRows: [] };
-    return mapAndValidateImportRows(rows, mapping, entityType);
-  }, [rows, mapping, entityType]);
+    return mapAndValidateImportRows(rows, mapping, entityType, {
+      defaultProductLine: entityType === 'items' ? importProductLine : undefined,
+    });
+  }, [rows, mapping, entityType, importProductLine]);
 
   const fieldSpecs = useMemo(() => {
-    const specs = IMPORT_FIELD_SPECS[entityType];
+    const specs =
+      entityType === 'items'
+        ? getItemFieldSpecsForLine(importProductLine)
+        : IMPORT_FIELD_SPECS.parties;
     if (entityType === 'items' && !canViewCost) {
       return specs.filter((s) => s.key !== 'purchase_price');
     }
     return specs;
-  }, [entityType, canViewCost]);
+  }, [entityType, importProductLine, canViewCost]);
 
   const { coreSpecs, advancedSpecs } = useMemo(() => {
     if (entityType !== 'items') {
       return { coreSpecs: fieldSpecs, advancedSpecs: [] as typeof fieldSpecs };
     }
     return {
-      coreSpecs: fieldSpecs.filter((s) => CORE_ITEM_FIELD_KEYS.has(s.key)),
-      advancedSpecs: fieldSpecs.filter((s) => !CORE_ITEM_FIELD_KEYS.has(s.key)),
+      coreSpecs: fieldSpecs.filter((s) => s.core),
+      advancedSpecs: fieldSpecs.filter((s) => !s.core),
     };
   }, [entityType, fieldSpecs]);
 
@@ -345,6 +365,7 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
                 rows: chunk,
                 duplicateMode,
                 fileName: fileName || 'items.xlsx',
+                productLine: importProductLine,
                 adjustExistingStock: duplicateMode === 'update' && adjustExistingStock,
                 rowOffset: offset,
                 appendToJobId: consolidatedJobId,
@@ -473,6 +494,9 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
           if (itemsExportFilter === 'published_online') {
             itemsQuery = itemsQuery.eq('is_published_online', true);
           }
+          if (itemsExportLine !== 'all') {
+            itemsQuery = itemsQuery.eq('product_line', itemsExportLine);
+          }
         }
 
         const [{ data: itemsData, error: itemsErr }, { data: convData, error: convErr }] =
@@ -496,104 +520,33 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
           }
         }
 
-        const itemHeaders = [
-          'Name',
-          'SKU',
-          'Barcode',
-          'Type',
-          'Product Line',
-          'Category',
-          'Brand',
-          'Unit',
-          'Alternate Unit',
-          'Alt Conversion Factor',
-          'Selling Price',
-          'MRP',
-          ...(canViewCost ? ['Purchase Cost'] : []),
-          'GST %',
-          'Tax Inclusive',
-          'HSN / SAC Code',
-          'Opening / Stock Qty',
-          'Low Stock Alert',
-          'Allow Negative Stock',
-          'Sq.Ft per Box',
-          'Sq.M per Box',
-          'Pieces per Box',
-          'Length (mm)',
-          'Width (mm)',
-          'Thickness (mm)',
-          'Weight / Box (kg)',
-          'Material',
-          'Finish',
-          'Use Area',
-          'Shade',
-          'Batch / Lot',
-          'Series',
-          'Design Name',
-          'Supplier',
-          'Country of Origin',
-          'Warranty (Months)',
-          'Publish Online',
-          'Online Store Price',
-          'Online Store Description',
-          'Description',
-          'Notes',
-          'Active',
-        ];
+        const safeItems = (itemsData || []) as Array<Record<string, unknown>>;
+        const exportLine: ItemImportProductLine =
+          target === 'full_workbook' ? 'all' : itemsExportLine;
 
-        sheets.push({
-          name: 'Items',
-          headers: itemHeaders,
-          rows: (itemsData || []).map((i) => {
-            const specs = (i.specs || {}) as Record<string, unknown>;
-            const meta = (i.pack_metadata || {}) as Record<string, unknown>;
-            const conv = convMap.get(i.id);
-            return [
-              i.name,
-              i.sku || '',
-              i.barcode || '',
-              i.item_type || 'goods',
-              i.product_line || 'other_general',
-              i.category_name || '',
-              i.brand_name || '',
-              i.base_unit_code,
-              conv?.code || '',
-              conv?.factor ?? '',
-              i.selling_price,
-              i.mrp ?? '',
-              ...(canViewCost ? [i.purchase_price ?? ''] : []),
-              i.gst_rate,
-              Boolean(i.tax_inclusive),
-              i.hsn_code || '',
-              i.qty_on_hand,
-              i.low_stock_alert,
-              Boolean(i.allow_negative_stock),
-              specs.sqft_per_box ?? meta.sqft_per_box ?? '',
-              specs.sqm_per_box ?? meta.sqm_per_box ?? '',
-              specs.pieces_per_box ?? meta.pieces_per_box ?? '',
-              specs.size_length_mm ?? '',
-              specs.size_width_mm ?? '',
-              specs.thickness_mm ?? '',
-              specs.weight_per_box_kg ?? '',
-              specs.material ?? '',
-              specs.finish ?? '',
-              specs.use_area ?? '',
-              specs.shade ?? '',
-              specs.batch_lot ?? '',
-              specs.series ?? '',
-              specs.design_name ?? '',
-              i.supplier_name || '',
-              i.country_of_origin || '',
-              i.warranty_months ?? '',
-              Boolean(i.is_published_online),
-              i.online_price ?? '',
-              i.online_description || '',
-              i.description || '',
-              i.notes || '',
-              Boolean(i.is_active),
-            ];
-          }),
-        });
+        sheets.push(
+          buildItemsExportSheet(safeItems, convMap, {
+            productLine: exportLine,
+            canViewCost,
+          })
+        );
+
+        // Append product-line-wise Excel sheets when exporting All Product Lines in XLSX
+        if (exportLine === 'all' && (target === 'full_workbook' || format === 'xlsx')) {
+          for (const lineDef of PRODUCT_LINES) {
+            const hasLineItems = safeItems.some(
+              (it) => (it.product_line || 'other_general') === lineDef.key
+            );
+            if (!hasLineItems) continue;
+            sheets.push(
+              buildItemsExportSheet(safeItems, convMap, {
+                productLine: lineDef.key,
+                canViewCost,
+                sheetName: lineDef.shortLabelEn,
+              })
+            );
+          }
+        }
 
         if (target === 'full_workbook' && canViewCost) {
           sheets.push({
@@ -610,7 +563,7 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
               'Selling Price',
               'Stock Cost Value',
             ],
-            rows: (itemsData || [])
+            rows: safeItems
               .filter((i) => i.item_type === 'goods' && i.is_active)
               .map((i) => [
                 i.name,
@@ -736,8 +689,10 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
         });
       }
 
+      const exportSuffix =
+        target === 'items' && itemsExportLine !== 'all' ? `-${itemsExportLine}` : '';
       await exportSheetsToBrowser(
-        `decorbiz-${target}-${new Date().toISOString().slice(0, 10)}`,
+        `decorbiz-${target}${exportSuffix}-${new Date().toISOString().slice(0, 10)}`,
         sheets,
         target === 'full_workbook' ? 'xlsx' : format
       );
@@ -794,7 +749,11 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
       {tab === 'import' && (
         <div className="space-y-5">
           <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5 space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-end">
+            <div
+              className={`grid grid-cols-1 gap-4 items-end ${
+                entityType === 'items' ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3'
+              }`}
+            >
               <div>
                 <label className="block text-xs font-medium mb-1">1. Target Data Type</label>
                 <select
@@ -803,7 +762,15 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
                     const nextType = e.target.value as ImportEntityType;
                     setEntityType(nextType);
                     setImportResult(null);
-                    if (headers.length > 0) setMapping(autoMapColumns(headers, nextType));
+                    if (headers.length > 0) {
+                      setMapping(
+                        autoMapColumns(
+                          headers,
+                          nextType,
+                          nextType === 'items' ? importProductLine : 'all'
+                        )
+                      );
+                    }
                   }}
                   className="w-full h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-sm"
                 >
@@ -813,8 +780,37 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
                   )}
                 </select>
               </div>
+              {entityType === 'items' && (
+                <div>
+                  <label className="block text-xs font-medium mb-1">
+                    2. Product Line Template & Specs
+                  </label>
+                  <select
+                    aria-label="Import product line"
+                    value={importProductLine}
+                    onChange={(e) => {
+                      const nextLine = e.target.value as ItemImportProductLine;
+                      setImportProductLine(nextLine);
+                      setImportResult(null);
+                      if (headers.length > 0) {
+                        setMapping(autoMapColumns(headers, 'items', nextLine));
+                      }
+                    }}
+                    className="w-full h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-sm"
+                  >
+                    <option value="all">All Product Lines (Mixed / Multi-Sheet)</option>
+                    {PRODUCT_LINES.map((line) => (
+                      <option key={line.key} value={line.key}>
+                        {language === 'hi' ? line.labelHi : line.labelEn}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div>
-                <label className="block text-xs font-medium mb-1">2. Duplicate Handling</label>
+                <label className="block text-xs font-medium mb-1">
+                  {entityType === 'items' ? '3. Duplicate Handling' : '2. Duplicate Handling'}
+                </label>
                 <select
                   value={duplicateMode}
                   onChange={(e) => setDuplicateMode(e.target.value as typeof duplicateMode)}
@@ -828,7 +824,13 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => void downloadImportTemplate(entityType, 'xlsx')}
+                  onClick={() =>
+                    void downloadImportTemplate(
+                      entityType,
+                      'xlsx',
+                      entityType === 'items' ? importProductLine : 'all'
+                    )
+                  }
                   className="h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] text-xs font-medium inline-flex items-center gap-1.5"
                 >
                   <IconDownload size={14} stroke={2} />
@@ -836,7 +838,13 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void downloadImportTemplate(entityType, 'csv')}
+                  onClick={() =>
+                    void downloadImportTemplate(
+                      entityType,
+                      'csv',
+                      entityType === 'items' ? importProductLine : 'all'
+                    )
+                  }
                   className="h-10 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] text-xs font-medium inline-flex items-center gap-1.5"
                 >
                   <IconDownload size={14} stroke={2} />
@@ -942,7 +950,15 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => setMapping(autoMapColumns(headers, entityType))}
+                    onClick={() =>
+                      setMapping(
+                        autoMapColumns(
+                          headers,
+                          entityType,
+                          entityType === 'items' ? importProductLine : 'all'
+                        )
+                      )
+                    }
                     className="h-9 px-3 rounded-lg border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-muted)] text-xs font-medium inline-flex items-center gap-1.5"
                   >
                     <IconRefresh size={14} stroke={2} />
@@ -1275,6 +1291,19 @@ export function ImportExportPanel({ onImported }: { onImported?: () => void }) {
 
               <div className="p-4 rounded-xl border border-[var(--border)] space-y-3">
                 <h3 className="text-sm font-semibold">Items & Stock Catalog</h3>
+                <select
+                  aria-label="Items export product line"
+                  value={itemsExportLine}
+                  onChange={(e) => setItemsExportLine(e.target.value as ItemImportProductLine)}
+                  className="w-full h-8 px-2.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] text-xs"
+                >
+                  <option value="all">All Product Lines (Multi-Sheet .XLSX)</option>
+                  {PRODUCT_LINES.map((line) => (
+                    <option key={line.key} value={line.key}>
+                      {line.labelEn}
+                    </option>
+                  ))}
+                </select>
                 <select
                   aria-label="Items export filter"
                   value={itemsExportFilter}

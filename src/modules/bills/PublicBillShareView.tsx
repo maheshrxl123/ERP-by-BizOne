@@ -2,10 +2,21 @@ import { IconAlertCircle, IconCheck, IconFileInvoice, IconLoader2, IconPrinter }
 import { useEffect, useMemo, useState } from 'react';
 import { buildUpiDeepLink, formatDate, formatINR } from '../../core/format';
 import { amountInWordsINR } from '../../core/money';
-import enMessages from '../../i18n/en.json';
-import hiMessages from '../../i18n/hi.json';
 import type { PublicSharedBillPayload } from '../../types/decorbiz';
 import { UpiQrSvg } from './UpiQrSvg';
+
+const SHARE_LABELS = {
+  en: {
+    loading: 'Loading invoice document...',
+    linkUnavailable: 'Invoice Link Unavailable',
+    viewOnly: 'View-only shared document',
+  },
+  hi: {
+    loading: 'इनवॉइस दस्तावेज़ लोड हो रहा है...',
+    linkUnavailable: 'इनवॉइस लिंक उपलब्ध नहीं है',
+    viewOnly: 'केवल देखने योग्य साझा दस्तावेज़',
+  },
+} as const;
 
 interface PublicBillShareViewProps {
   shareToken: string;
@@ -19,8 +30,8 @@ export function PublicBillShareView({ shareToken }: PublicBillShareViewProps) {
     typeof window !== 'undefined' && window.localStorage.getItem('decorbiz_language') === 'hi'
       ? 'hi'
       : 'en';
-  const t = (key: keyof typeof enMessages.share) =>
-    (lang === 'hi' ? hiMessages.share[key] : enMessages.share[key]) || enMessages.share[key];
+  const t = (key: keyof (typeof SHARE_LABELS)['en']) =>
+    SHARE_LABELS[lang][key] || SHARE_LABELS.en[key];
 
   useEffect(() => {
     let active = true;
@@ -52,6 +63,12 @@ export function PublicBillShareView({ shareToken }: PublicBillShareViewProps) {
       active = false;
     };
   }, [shareToken]);
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || !payload?.bill) return;
+    const bizName = payload.bill.business_snapshot?.name || 'DecorBiz';
+    document.title = `${payload.bill.bill_number} — ${bizName}`;
+  }, [payload]);
 
   const gstSummaryRows = useMemo(() => {
     if (!payload?.bill.gst_applied) return [];

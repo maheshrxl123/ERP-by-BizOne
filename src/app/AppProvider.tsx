@@ -224,12 +224,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       registerSessionRefresher(null);
       return;
     }
-    registerSessionRefresher(async () => {
+    registerSessionRefresher(async (failedToken) => {
       try {
         const { data: current } = await supabase.auth.getSession();
         const curSession = current.session;
         const expiresAtMs = (curSession?.expires_at ?? 0) * 1000;
-        if (curSession?.access_token && expiresAtMs - Date.now() > 30_000) {
+        if (
+          curSession?.access_token &&
+          curSession.access_token !== failedToken &&
+          expiresAtMs - Date.now() > 30_000
+        ) {
           return curSession.access_token;
         }
         const { data: refreshed, error } = await supabase.auth.refreshSession();

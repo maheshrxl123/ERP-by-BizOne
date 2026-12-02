@@ -15,6 +15,11 @@ import {
   validateServiceSpecs,
 } from '../../core/productSpecs.ts';
 import { isValidProductLine, type ProductLineKey } from '../../core/productLines.ts';
+import {
+  getAllowedNextOrderStatuses,
+  isValidOrderTransition,
+  VALID_ORDER_STATUSES,
+} from '../../core/orderWorkflow.ts';
 import type { StoreOrderStatus } from '../../types/decorbiz.ts';
 
 function asyncHandler<TReq extends Request = AuthenticatedRequest>(
@@ -491,17 +496,10 @@ export function registerStoreAdminRoutes(app: Express): void {
     const admin = req.supabaseAdmin!;
     try {
       const targetStatusRaw = req.body?.status;
-      const validStatuses: StoreOrderStatus[] = [
-        'pending',
-        'confirmed',
-        'packing',
-        'out_for_delivery',
-        'ready_for_pickup',
-        'delivered',
-        'picked_up',
-        'cancelled',
-      ];
-      if (targetStatusRaw !== undefined && !validStatuses.includes(targetStatusRaw as StoreOrderStatus)) {
+      if (
+        targetStatusRaw !== undefined &&
+        !VALID_ORDER_STATUSES.includes(targetStatusRaw as StoreOrderStatus)
+      ) {
         res.status(400).json({ error: 'Invalid target order status.' });
         return;
       }
@@ -516,6 +514,33 @@ export function registerStoreAdminRoutes(app: Express): void {
       if (deliveryTripId !== undefined && deliveryTripId !== null && !UUID_SCHEMA.safeParse(deliveryTripId).success) {
         res.status(400).json({ error: 'Invalid delivery trip ID.' });
         return;
+      }
+
+      const { data: currentOrder } = await admin
+        .from('store_orders')
+        .select('id, status, fulfillment_type')
+        .eq('id', parsedId.data)
+        .maybeSingle();
+
+      if (!currentOrder) {
+        res.status(404).json({ error: 'Store order not found.' });
+        return;
+      }
+
+      if (targetStatus) {
+        const curStatus = currentOrder.status as StoreOrderStatus;
+        const fulfillmentType =
+          currentOrder.fulfillment_type === 'pickup' ? 'pickup' : 'delivery';
+        if (!isValidOrderTransition(curStatus, targetStatus, fulfillmentType)) {
+          const allowed = getAllowedNextOrderStatuses(curStatus, fulfillmentType);
+          res.status(400).json({
+            error:
+              allowed.length === 0
+                ? `Order is already ${curStatus} and cannot change status.`
+                : `Invalid sequential transition from "${curStatus}" to "${targetStatus}". Allowed next step(s): ${allowed.join(', ')}.`,
+          });
+          return;
+        }
       }
 
       let orderRow: Record<string, unknown> | null = null;

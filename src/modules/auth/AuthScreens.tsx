@@ -1,6 +1,5 @@
 import {
   IconAlertCircle,
-  IconBuildingStore,
   IconCheck,
   IconKey,
   IconLanguage,
@@ -210,9 +209,13 @@ export function AuthScreens() {
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] flex flex-col">
       <header className="px-4 sm:px-6 h-14 border-b border-[var(--border)] bg-[var(--surface)] flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-[var(--primary)] text-[var(--on-primary)] flex items-center justify-center">
-            <IconBuildingStore size={18} stroke={2} />
-          </div>
+          <img
+            src={`${import.meta.env.BASE_URL}logo.png`}
+            alt={t('app.name')}
+            width={32}
+            height={32}
+            className="w-8 h-8 rounded-lg object-cover border border-[var(--border)] bg-white shrink-0"
+          />
           <span className="font-semibold text-base tracking-tight">
             {t('app.name')}
           </span>
@@ -316,9 +319,13 @@ export function AuthScreens() {
         ) : needsSetup ? (
           <div className="w-full max-w-2xl rounded-xl border border-[var(--border)] bg-[var(--surface)] p-6 sm:p-8 space-y-6">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-lg bg-[var(--primary-soft)] text-[var(--primary-dark)] flex items-center justify-center shrink-0">
-                <IconBuildingStore size={20} stroke={2} />
-              </div>
+              <img
+                src={`${import.meta.env.BASE_URL}logo.png`}
+                alt={t('app.name')}
+                width={40}
+                height={40}
+                className="w-10 h-10 rounded-lg object-cover border border-[var(--border)] bg-white shrink-0"
+              />
               <div>
                 <h1 className="text-2xl font-semibold tracking-tight">
                   {t('setup.title')}
